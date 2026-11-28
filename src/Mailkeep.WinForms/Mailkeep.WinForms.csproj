@@ -13,6 +13,10 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <UseWindowsForms>true</UseWindowsForms>
     <AssemblyName>Mailkeep.WinForms</AssemblyName>
+    <!-- Windows names the program from these in Default apps and Open with; left unset they fall back to the assembly name. -->
+    <AssemblyTitle>Mailkeep</AssemblyTitle>
+    <Product>Mailkeep</Product>
+    <Company>Mailkeep</Company>
     <ApplicationIcon>..\..\mailkeep.ico</ApplicationIcon>
   </PropertyGroup>
   <ItemGroup>
