@@ -62,6 +62,32 @@ internal static partial class RemoteImages
         }
     }
 
+    internal static string InlinePictures(string html, IReadOnlyDictionary<string, string> pictures)
+    {
+        var remaining = RemoteImageFetcher.MaxPictures;
+        var remainingChars = RemoteImageFetcher.MaxInlineChars;
+        string? Picture(string url)
+        {
+            if (remaining == 0 || !pictures.TryGetValue(url, out var data) || data.Length > remainingChars) return null;
+            remaining--;
+            remainingChars -= data.Length;
+            return data;
+        }
+        string ReplaceValue(Match match)
+        {
+            var value = match.Groups["value"];
+            var decoded = WebUtility.HtmlDecode(value.Value).Trim();
+            var replacement = Picture(decoded);
+            if (replacement is null && match.Groups["name"].Value.Equals("srcset", StringComparison.OrdinalIgnoreCase))
+                replacement = HttpUrl().Replace(value.Value, url =>
+                    Picture(WebUtility.HtmlDecode(url.Value)) ?? url.Value);
+            if (replacement is null) return match.Value;
+            var offset = value.Index - match.Index;
+            return match.Value[..offset] + replacement + match.Value[(offset + value.Length)..];
+        }
+        return ImageAttribute().Replace(CssUrl().Replace(html, ReplaceValue), ReplaceValue);
+    }
+
     public static bool TryOrigin(string value, out string origin)
     {
         origin = "";

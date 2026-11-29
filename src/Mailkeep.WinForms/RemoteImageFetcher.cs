@@ -15,6 +15,9 @@ internal static class RemoteImageFetcher
         Timeout = TimeSpan.FromSeconds(12)
     };
     private const long MaxBytes = 8 * 1024 * 1024;
+    internal const int MaxPictures = 48;
+    internal const int MaxInlineChars = 4 * 1024 * 1024;
+    private static readonly SemaphoreSlim Slots = new(6);
     private static readonly RemoteImageCache Cache = new();
 
     static RemoteImageFetcher()
@@ -30,49 +33,44 @@ internal static class RemoteImageFetcher
     {
         var allowed = allowedOrigins.ToHashSet(StringComparer.OrdinalIgnoreCase);
         var urls = RemoteImages.Urls(html)
-            .Where(url => RemoteImages.TryOrigin(url, out var origin) && allowed.Contains(origin)).ToArray();
+            .Where(url => RemoteImages.TryOrigin(url, out var origin) && allowed.Contains(origin)).Take(MaxPictures).ToArray();
         if (urls.Length == 0) return html;
 
         var fetched = new Dictionary<string, string>(StringComparer.Ordinal);
-        using var slots = new SemaphoreSlim(6);
+        var retainedChars = 0;
         await Task.WhenAll(urls.Select(async url =>
         {
-            await slots.WaitAsync(cancellationToken);
+            await Slots.WaitAsync(cancellationToken);
             try
             {
                 var data = await FetchAsync(url, allowed, cancellationToken);
                 if (data is not null)
                     lock (fetched)
                     {
+                        if (data.Length > MaxInlineChars - retainedChars) return;
+                        retainedChars += data.Length;
                         fetched[url] = data;
-                        progress?.Report(Render());
+                        if (urls.Length <= 8 || fetched.Count == 1)
+                            progress?.Report(RemoteImages.InlinePictures(html, fetched));
                     }
             }
-            finally { slots.Release(); }
+            finally { Slots.Release(); }
         }));
+        cancellationToken.ThrowIfCancellationRequested();
         if (fetched.Count == 0) return html;
 
-        return Render();
-
-        // Replace the attribute text as written, encoded ampersands and all, so nothing else on the page moves.
-        string Render()
-        {
-            var result = html;
-            foreach (var (url, data) in fetched.OrderByDescending(pair => pair.Key.Length))
-            {
-                result = result.Replace(url, data, StringComparison.Ordinal);
-                var encoded = WebUtility.HtmlEncode(url);
-                if (encoded != url) result = result.Replace(encoded, data, StringComparison.Ordinal);
-            }
-            return result;
-        }
+        return RemoteImages.InlinePictures(html, fetched);
     }
 
     private static async Task<string?> FetchAsync(string url, IReadOnlySet<string> allowed, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         if (Cache.Get(url, allowed) is { } cached) return cached;
         try
         {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeout.CancelAfter(TimeSpan.FromSeconds(12));
+            cancellationToken = timeout.Token;
             var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var current = new Uri(url);
             for (var redirects = 0; redirects <= 5; redirects++)

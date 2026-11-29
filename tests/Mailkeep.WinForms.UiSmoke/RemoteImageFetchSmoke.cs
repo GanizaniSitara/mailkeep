@@ -45,9 +45,27 @@ internal static class RemoteImageFetchSmoke
             Check(result.Contains("data:image/png;base64,"), "No image data was inlined.");
             Check(!result.Contains("?large=1") && !result.Contains("&amp;b=2,3"), "An image URL was only partially replaced.");
             Check(await Apply(html, [origin]) == result && requests == 6, "Cached pictures were fetched again.");
+            var many = string.Concat(Enumerable.Range(0, 500).Select(i => $"<img src='{origin}/{i}.png'>"));
+            var capped = await Apply(many, [origin]);
+            Check(requests == 54 && capped.Split("data:image/png;base64,").Length - 1 == 48, "Large message exceeded picture budget.");
+            var repeated = string.Concat(Enumerable.Repeat($"<img src='{origin}/0.png'>", 500));
+            Check((await Apply(repeated, [origin])).Split("data:image/png;base64,").Length - 1 == 48, "Repeated picture exceeded render budget.");
+            using var held = new TcpListener(IPAddress.Loopback, 0);
+            held.Start();
+            var slowOrigin = "http://127.0.0.1:" + ((IPEndPoint)held.LocalEndpoint).Port;
+            using var stop = new CancellationTokenSource();
+            var loading = (Task<string>)inline.Invoke(null, [$"<img src='{slowOrigin}/held'>", new[] { slowOrigin }, stop.Token, null])!;
+            using var connection = await held.AcceptTcpClientAsync().WaitAsync(TimeSpan.FromSeconds(5));
+            stop.Cancel();
+            try
+            {
+                await loading.WaitAsync(TimeSpan.FromSeconds(2));
+                throw new InvalidOperationException("Cancelled image load completed successfully.");
+            }
+            catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
             Console.WriteLine("PASS image-fetch blocked=no-requests src=srcset=background=css=encoded-query=inlined cache=reused");
 
-            Task<string> Apply(string source, string[] allowed) => (Task<string>)inline.Invoke(null, [source, allowed, CancellationToken.None])!;
+            Task<string> Apply(string source, string[] allowed) => (Task<string>)inline.Invoke(null, [source, allowed, CancellationToken.None, null])!;
         }
         finally
         {

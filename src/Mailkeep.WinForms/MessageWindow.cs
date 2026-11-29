@@ -22,6 +22,7 @@ internal sealed class MessageWindow : Form
     private readonly string _browserDataFolder;
     private readonly RemoteImagePermissions? _imagePermissions;
     private Task? _browserStart;
+    private CancellationTokenSource? _imageLoad;
     private int _renderGeneration;
     private ToolStripButton? _previous;
     private ToolStripButton? _next;
@@ -161,6 +162,7 @@ internal sealed class MessageWindow : Form
 
     private async Task RenderContentAsync(bool includeAsk = false)
     {
+        _imageLoad?.Cancel();
         var generation = ++_renderGeneration;
         var content = _content;
         _remoteImages.ShowFor([], null, null, 0);
@@ -195,7 +197,18 @@ internal sealed class MessageWindow : Form
         {
             if (!IsDisposed && generation == _renderGeneration) _htmlBody.UpdatePictures(MainForm.SafeHtml(pictures));
         });
-        var inlined = await RemoteImageFetcher.InlineAsync(content.BodyHtml, allowed, progress: progress);
+        using var load = new CancellationTokenSource();
+        _imageLoad = load;
+        void CancelOnClose(object? sender, FormClosedEventArgs e) => load.Cancel();
+        FormClosed += CancelOnClose;
+        string inlined;
+        try { inlined = await Task.Run(() => RemoteImageFetcher.InlineAsync(content.BodyHtml, allowed, load.Token, progress)); }
+        catch (OperationCanceledException) when (load.IsCancellationRequested) { return; }
+        finally
+        {
+            FormClosed -= CancelOnClose;
+            if (ReferenceEquals(_imageLoad, load)) _imageLoad = null;
+        }
         if (!IsDisposed && generation == _renderGeneration) _htmlBody.UpdatePictures(MainForm.SafeHtml(inlined));
     }
 

@@ -1950,6 +1950,7 @@ internal sealed partial class MainForm : Form
 
     protected override void OnFormClosed(FormClosedEventArgs e)
     {
+        InvalidateImageLoad();
         _messageMarksRefresh.Stop();
         _messageMarksRefresh.Dispose();
         _messageHoverTip.Dispose();
@@ -2001,7 +2002,7 @@ internal sealed partial class MainForm : Form
     /// had made of every alert, statement and receipt in the account.</summary>
     private async void ShowBody(MessageContent content)
     {
-        var generation = ++_imageGeneration;
+        var generation = InvalidateImageLoad();
         var policies = await Task.Run(ReadImagePolicies);
         if (IsDisposed || Disposing || generation != _imageGeneration || _currentContent?.Summary.Id != content.Summary.Id) return;
         RenderBody(content, policies);
@@ -2015,7 +2016,7 @@ internal sealed partial class MainForm : Form
 
     private void RenderBody(MessageContent content, IReadOnlyDictionary<string, string> policies)
     {
-        ++_imageGeneration;
+        InvalidateImageLoad();
         if (_html.IsReady && !_html.Failed && !string.IsNullOrWhiteSpace(content.BodyHtml))
         {
             var origins = RemoteImages.Origins(content.BodyHtml);
@@ -2041,7 +2042,7 @@ internal sealed partial class MainForm : Form
 
     private void ShowText(string text)
     {
-        ++_imageGeneration;
+        InvalidateImageLoad();
         _remoteImages.Clear();
         _html.Clear();
         _html.Visible = false;
@@ -2051,11 +2052,21 @@ internal sealed partial class MainForm : Form
     }
 
     private int _imageGeneration;
+    private CancellationTokenSource? _imageLoad;
+
+    private int InvalidateImageLoad()
+    {
+        _imageLoad?.Cancel();
+        _imageLoad = null;
+        return ++_imageGeneration;
+    }
     private async void LoadRemoteImages(MessageContent content, IReadOnlyList<string> origins, IReadOnlyDictionary<string, string> policies, bool showFirst = true, bool loadedOnce = false)
     {
         if (_currentContent?.Summary.Id != content.Summary.Id || string.IsNullOrWhiteSpace(content.BodyHtml)) return;
         var previous = _status.Text;
-        var generation = ++_imageGeneration;
+        var generation = InvalidateImageLoad();
+        using var load = new CancellationTokenSource();
+        _imageLoad = load;
         if (loadedOnce)
         {
             var sites = RemoteImages.Origins(content.BodyHtml);
@@ -2071,8 +2082,11 @@ internal sealed partial class MainForm : Form
                 _html.UpdatePictures(SafeHtml(pictures));
         });
         var allowed = policies.Where(pair => pair.Value == RemoteImagePermissions.Allow).Select(pair => pair.Key);
-        try { inlined = await RemoteImageFetcher.InlineAsync(content.BodyHtml, allowed.Concat(origins).Distinct(StringComparer.OrdinalIgnoreCase).ToArray(), progress: progress); }
+        var sitesToFetch = allowed.Concat(origins).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        try { inlined = await Task.Run(() => RemoteImageFetcher.InlineAsync(content.BodyHtml, sitesToFetch, load.Token, progress)); }
+        catch (OperationCanceledException) when (load.IsCancellationRequested) { return; }
         catch (Exception) { inlined = content.BodyHtml; }
+        finally { if (ReferenceEquals(_imageLoad, load)) _imageLoad = null; }
         if (IsDisposed || generation != _imageGeneration || _currentContent?.Summary.Id != content.Summary.Id) return;
         _html.UpdatePictures(SafeHtml(inlined));
         _status.Text = showFirst ? "Pictures loaded" : previous;
@@ -2094,7 +2108,7 @@ internal sealed partial class MainForm : Form
         // A row change reports deselection before selection. Read the final selection on the next
         // UI turn so the intermediate empty state never clears the message or navigates to blank.
         ++_previewGeneration;
-        ++_imageGeneration;
+        InvalidateImageLoad();
         if (_previewUpdatePending || IsDisposed || !IsHandleCreated) return;
         _previewUpdatePending = true;
         BeginInvoke(async () =>
