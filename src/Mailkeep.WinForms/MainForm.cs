@@ -2146,6 +2146,7 @@ internal sealed partial class MainForm : Form
         UpdateComposeState();
         if (Current() is OutgoingMessage outgoing)
         {
+            _delete.Enabled = outgoing.Status == OutgoingStates.Draft;
             try { await ShowOutgoingAsync(outgoing, generation); }
             catch (Exception error) { if (!IsDisposed && generation == _previewGeneration) ShowError("Could not open draft", error); }
             return;
@@ -2329,7 +2330,6 @@ internal sealed partial class MainForm : Form
         ShowText(message.BodyText);
         _attachments.SetAttachments(attachments,
             index => _services.Database.ExtractOutgoingAttachment(message.Id, index));
-        _delete.Enabled = message.Status == OutgoingStates.Draft;
         _openHtml.Enabled = false;
         if (_print is not null) _print.Enabled = true;
         if (_move is not null) _move.Enabled = message.Status == OutgoingStates.Draft;
@@ -2564,12 +2564,10 @@ internal sealed partial class MainForm : Form
 
     private async Task DeleteMessagesAsync(MessageSummary[]? explicitMessages, bool permanently = false)
     {
-        if (explicitMessages is null && _currentOutgoing is { Status: OutgoingStates.Draft } draft)
+        if (explicitMessages is null && Current() is OutgoingMessage { Status: OutgoingStates.Draft } draft)
         {
             if (MessageBox.Show(this, "Discard this draft?", "Delete draft", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
-            await Task.Run(() => _services.Send.DiscardDraft(draft.Id));
-            await ReloadAccountsAsync();
-            LoadMessages();
+            await DiscardSavedDraftAsync(draft.Id);
             return;
         }
         // Whatever is highlighted, not whatever was last read: deleting one of twenty selected messages
@@ -3009,7 +3007,7 @@ internal sealed partial class MainForm : Form
         }
         var compose = new ComposeForm(identities, seed, Path.Combine(_services.Paths.Root, "reading-pane"), _services.Database);
         compose.FindMessage = () => { _ = ShowSearchPromptAsync(); };
-        var draftId = compose.DraftId;
+        compose.DiscardDraft = DiscardSavedDraftAsync;
         string? sendAfterClose = null;
         var refreshAfterClose = false;
         compose.CommitMessage = async () =>
@@ -3022,12 +3020,13 @@ internal sealed partial class MainForm : Form
             var body = compose.Body;
             var bodyHtml = compose.BodyHtml;
             var attachmentPaths = compose.AttachmentPaths;
+            var draftId = compose.DraftId;
             var completed = false;
             await RunBusyAsync(null, compose.ShouldQueue ? "Placing the message in the Outbox…" : "Saving draft…", async () =>
             {
                 var draft = await Task.Run(() => _services.Send.SaveDraft(identityId, to, subject, body,
                     cc, bcc, draftId, attachmentPaths, bodyHtml));
-                draftId = draft.Id;
+                compose.DraftId = draft.Id;
                 // Which message this answers or passes on. It marks that message only once it is delivered.
                 if (seed is { OriginMessageId: { } origin, OriginKind: { } kind })
                     _services.Database.SetOutgoingOrigin(draft.Id, origin, kind);
@@ -3090,6 +3089,23 @@ internal sealed partial class MainForm : Form
         }
     }
 
+    private async Task<bool> DiscardSavedDraftAsync(string id)
+    {
+        var writing = Task.Run(() => _services.Send.DiscardDraft(id) || _services.Database.GetOutgoing(id) is null);
+        TrackFiling(writing);
+        try
+        {
+            if (!await writing) throw new InvalidOperationException("This message is no longer a draft.");
+        }
+        catch (Exception error)
+        {
+            if (!IsDisposed && !Disposing) ShowError("Could not discard draft", error);
+            return false;
+        }
+        if (!IsDisposed && !Disposing) await RefreshAfterComposeAsync();
+        return true;
+    }
+
     private async Task RefreshAfterComposeAsync()
     {
         var generation = ++_readCountsGeneration;
@@ -3103,7 +3119,7 @@ internal sealed partial class MainForm : Form
         catch (Exception error)
         {
             if (!IsDisposed && !Disposing)
-                _status.Text = "Message saved; view refresh failed: " + FirstLine(error.Message);
+                _status.Text = "Could not refresh the mailbox: " + FirstLine(error.Message);
         }
     }
 

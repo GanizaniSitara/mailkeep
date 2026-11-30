@@ -32,7 +32,6 @@ internal sealed partial class ComposeForm : Form
         BorderStyle = BorderStyle.None, Font = new Font("Arial", 10f), AcceptsTab = true, AccessibleName = "Message body editor"
     };
     private readonly IReadOnlyList<SendingIdentity> _identities;
-    private readonly ComposeSeed _seed;
     private readonly string? _dataFolder;
     private TableLayoutPanel? _attachmentRow;
     private bool _finishing;
@@ -46,7 +45,6 @@ internal sealed partial class ComposeForm : Form
         _addressBook = addressBook;
         if (readyIdentities.Count == 0) throw new InvalidOperationException("No Sending Identity has been configured and tested yet.");
         _identities = readyIdentities;
-        _seed = seed;
         _dataFolder = webDataFolder;
         DraftId = seed.DraftId;
         Body = seed.Body;
@@ -102,11 +100,14 @@ internal sealed partial class ComposeForm : Form
         FormClosing += OnClosing;
     }
 
-    public string? DraftId { get; }
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    public string? DraftId { get; internal set; }
     [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     internal Action? FindMessage { get; set; }
     [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     internal Func<Task<bool>>? CommitMessage { get; set; }
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    internal Func<string, Task<bool>>? DiscardDraft { get; set; }
     public bool ShouldQueue { get; private set; }
     public string IdentityId => _identities[Math.Max(0, _from.SelectedIndex)].Id;
     public IReadOnlyList<string> To => Addresses(_to.Text);
@@ -522,24 +523,40 @@ internal sealed partial class ComposeForm : Form
 
     /// <summary>Closing with the window's close box asks what to do with the message, as OE does, rather than
     /// losing it: keep it as a draft, throw it away, or carry on writing.</summary>
-    private async void OnClosing(object? sender, FormClosingEventArgs e)
+    private void OnClosing(object? sender, FormClosingEventArgs e)
     {
         if (DialogResult == DialogResult.OK || _discard) return;
         e.Cancel = true;
         if (_finishing) return;
-        var empty = _to.Text.Length == 0 && _subject.Text.Length == 0 && AttachmentPaths.Count == 0
-            && (_plain.Visible ? _plain.Text.Trim().Length == 0 : await _editor.IsEmptyAsync());
-        var answer = empty && _seed.DraftId is null ? DialogResult.No
-            : MessageBox.Show(this, "Save changes to this message?", Text, MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question);
-        // Acted on once this closing has finished being refused. Done inside it, a close asked for here was
-        // undone on the way out — the closing it ran in is the one cancelled above — so No left the window open,
-        // as did Yes whenever saving needed no wait.
-        if (answer is DialogResult.Yes or DialogResult.No) BeginInvoke(async () =>
+        _finishing = true;
+        // Finish this cancelled close before prompting or closing the modeless editor again.
+        BeginInvoke(async () =>
         {
-            if (answer == DialogResult.Yes) { await FinishAsync(queue: false); return; }
-            _discard = true;
-            DialogResult = DialogResult.Cancel;
-            if (!Modal) Close();
+            try
+            {
+                var empty = DraftId is null && _to.TextLength == 0 && _cc.TextLength == 0 && _bcc.TextLength == 0 && _subject.TextLength == 0
+                    && AttachmentPaths.Count == 0 && (_plain.Visible ? _plain.Text.Trim().Length == 0 : await _editor.IsEmptyAsync());
+                var prompt = DraftId is null ? "Save changes to this message?"
+                    : "Save changes to this draft?\r\n\r\nChoose No to permanently discard the saved draft.";
+                var answer = empty ? DialogResult.No
+                    : MessageBox.Show(this, prompt, Text, MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question);
+                if (answer == DialogResult.Yes)
+                {
+                    _finishing = false;
+                    await FinishAsync(queue: false);
+                    return;
+                }
+                if (answer != DialogResult.No) return;
+                if (DraftId is { } id && DiscardDraft is not null)
+                {
+                    Enabled = false;
+                    if (!await DiscardDraft(id)) return;
+                }
+                _discard = true;
+                DialogResult = DialogResult.Cancel;
+                if (!Modal) Close();
+            }
+            finally { _finishing = false; if (!IsDisposed) Enabled = true; }
         });
     }
 
