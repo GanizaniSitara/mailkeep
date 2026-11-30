@@ -12,6 +12,18 @@ internal static class DraftDiscardSmoke
     internal static void Check(Forms.Form main, Forms.ListView list, MailkeepServices services, string scenario, string? screenshots)
     {
         var type = main.GetType();
+        bool previewError = false;
+        using var watch = new Forms.Timer { Interval = 30 };
+        watch.Tick += (_, _) =>
+        {
+            var dialog = FindWindow("#32770", "Could not open draft");
+            if (dialog == IntPtr.Zero) return;
+            GetWindowThreadProcessId(dialog, out var pid);
+            if (pid != Environment.ProcessId) return;
+            previewError = true;
+            PostMessage(dialog, 0x10, IntPtr.Zero, IntPtr.Zero); // WM_CLOSE on the one-button error dialog
+        };
+        watch.Start();
         var draft = services.Database.ListDraftsInFolder(LocalFolderKinds.Drafts)
             .Single(row => row.Subject == (scenario.EndsWith("-oe") ? "Converted Drafts" : "Local draft"));
         var expected = services.Database.ListDraftsInFolder(LocalFolderKinds.Drafts)
@@ -39,10 +51,16 @@ internal static class DraftDiscardSmoke
                 Require(subject.Text == draft.Subject, "wrong draft opened");
                 subject.AppendText(" (unsaved change)");
             }
-            using var connection = new SqliteConnection($"Data Source={services.Paths.DatabasePath};Pooling=False");
-            connection.Open();
-            using (var held = connection.BeginTransaction(deferred: false))
+            if (scenario.Contains("-preview-"))
             {
+                // Commit on another connection while the selected row's preview is still posted.
+                Require(services.Send.DiscardDraft(draft.Id), "fixture discard did not commit");
+            }
+            else
+            {
+                using var connection = new SqliteConnection($"Data Source={services.Paths.DatabasePath};Pooling=False");
+                connection.Open();
+                using var held = connection.BeginTransaction(deferred: false);
                 bool answered = false;
                 using var answer = new Forms.Timer { Interval = 20 };
                 answer.Tick += (_, _) =>
@@ -73,9 +91,13 @@ internal static class DraftDiscardSmoke
                 held.Rollback();
             }
             Until(() => editor is null || editor.IsDisposed, "composer close");
-            Until(() => list.VirtualListSize == expected.Count, "draft to leave visible list");
+            Until(() => previewError || list.VirtualListSize == expected.Count, "draft to leave visible list");
+            Require(!previewError, "discarded draft opened a stale preview error dialog");
             Require(expected.SetEquals(((IReadOnlyList<object>)type.GetField("_rows", Flags)!.GetValue(main)!)
                 .Cast<OutgoingMessage>().Select(row => row.Id)), "different draft disappeared from the list");
+            Until(() => type.GetField("_currentOutgoing", Flags)!.GetValue(main) is OutgoingMessage current
+                && expected.Contains(current.Id) && type.GetMethod("Current", Flags)!.Invoke(main, null) is OutgoingMessage selected
+                && current.Id == selected.Id, "preview to follow the surviving selection");
             var reopened = new MailkeepServices(services.Paths.Root);
             Require(reopened.Database.GetOutgoing(draft.Id) is null
                 && expected.SetEquals(reopened.Database.ListOutgoing().Select(row => row.Id)), "incorrect persisted deletion");
@@ -112,4 +134,5 @@ internal static class DraftDiscardSmoke
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window, out int pid);
     [DllImport("user32.dll")] private static extern IntPtr GetDlgItem(IntPtr window, int id);
     [DllImport("user32.dll")] private static extern IntPtr SendMessage(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
+    [DllImport("user32.dll")] private static extern bool PostMessage(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
 }

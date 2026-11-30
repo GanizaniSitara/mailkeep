@@ -2148,6 +2148,11 @@ internal sealed partial class MainForm : Form
         {
             _delete.Enabled = outgoing.Status == OutgoingStates.Draft;
             try { await ShowOutgoingAsync(outgoing, generation); }
+            catch (KeyNotFoundException)
+            {
+                // A discard can commit between selection and the attachment read.
+                if (!IsDisposed && !Disposing && generation == _previewGeneration) await LoadMessagesAsync();
+            }
             catch (Exception error) { if (!IsDisposed && generation == _previewGeneration) ShowError("Could not open draft", error); }
             return;
         }
