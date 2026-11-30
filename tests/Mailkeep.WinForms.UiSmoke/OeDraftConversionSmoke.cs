@@ -8,7 +8,7 @@ using Forms = System.Windows.Forms;
 /// <summary>Converted isolated OE drafts must appear once, open in compose and never enter Outbox.</summary>
 internal static class OeDraftConversionSmoke
 {
-    internal static async Task Run(string app, string root, MailkeepServices services)
+    internal static async Task Run(string app, string root, MailkeepServices services, string scenario, string? screenshots)
     {
         foreach (var folder in new[] { "Drafts", "Outbox" })
         {
@@ -21,6 +21,9 @@ internal static class OeDraftConversionSmoke
             await services.Database.UpsertMimeMessageAsync("archive", "OE Classic", folder, folder, null, 0, message, raw, false);
         }
         new OeDraftConversion(new AppPaths(root)).Apply(new OeDraftConversionReport(new AppPaths(root)).Run());
+        var discard = scenario.StartsWith("draft-discard-");
+        if (discard)
+            services.Send.SaveDraft("fixture-3", [], "Local draft", "Local draft body");
         services.Database.SetSetting("sync.auto", "off");
         Exception? failure = null;
         var thread = new Thread(() =>
@@ -44,7 +47,12 @@ internal static class OeDraftConversionSmoke
                 var list = (Forms.ListView)type.GetField("_messages", flags)!.GetValue(main)!;
                 Forms.TreeNode Node(string key) => Walk(tree.Nodes).First(node => node.Name == "LocalFolder:" + key);
                 tree.SelectedNode = Node(LocalFolderKinds.Drafts);
-                Until(() => list.VirtualListSize == 2);
+                Until(() => list.VirtualListSize == (discard ? 3 : 2));
+                if (discard)
+                {
+                    DraftDiscardSmoke.Check(main, list, services, scenario, screenshots);
+                    return;
+                }
                 list.Items[0].Selected = true;
                 _ = (Task)type.GetMethod("OpenSelectedMessageAsync", flags)!.Invoke(main, null)!;
                 Until(() => Forms.Application.OpenForms.Cast<Forms.Form>().Any(form => form.GetType().Name == "ComposeForm"));

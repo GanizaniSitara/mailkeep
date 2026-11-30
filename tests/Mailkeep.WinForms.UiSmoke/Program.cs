@@ -639,9 +639,9 @@ try
         await ImagePermissionBarSmoke.Run(app, root, services, Option(args, "--screenshots"));
         return 0;
     }
-    if (scenario == "oe-draft-conversion")
+    if (scenario == "oe-draft-conversion" || scenario.StartsWith("draft-discard-"))
     {
-        await OeDraftConversionSmoke.Run(app, root, services);
+        await OeDraftConversionSmoke.Run(app, root, services, scenario, Option(args, "--screenshots"));
         return 0;
     }
     if (scenario == "html-preview")

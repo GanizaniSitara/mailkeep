@@ -1,0 +1,115 @@
+using System.Diagnostics;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using Mailkeep.Core;
+using Mailkeep.Infrastructure;
+using Microsoft.Data.Sqlite;
+using Forms = System.Windows.Forms;
+
+internal static class DraftDiscardSmoke
+{
+    private const BindingFlags Flags = BindingFlags.Instance | BindingFlags.NonPublic;
+    internal static void Check(Forms.Form main, Forms.ListView list, MailkeepServices services, string scenario, string? screenshots)
+    {
+        var type = main.GetType();
+        var draft = services.Database.ListDraftsInFolder(LocalFolderKinds.Drafts)
+            .Single(row => row.Subject == (scenario.EndsWith("-oe") ? "Converted Drafts" : "Local draft"));
+        var expected = services.Database.ListDraftsInFolder(LocalFolderKinds.Drafts)
+            .Where(row => row.Id != draft.Id).Select(row => row.Id).ToHashSet();
+        var compose = scenario.Contains("-compose-");
+        var rows = (IReadOnlyList<object>)type.GetField("_rows", Flags)!.GetValue(main)!;
+        var drafts = rows.Cast<OutgoingMessage>().ToList();
+        void Select(int index) { list.SelectedIndices.Clear(); list.SelectedIndices.Add(index); }
+        list.Focus();
+        Select(drafts.FindIndex(row => row.Id != draft.Id));
+        Until(() => type.GetField("_currentOutgoing", Flags)!.GetValue(main) is OutgoingMessage preview && preview.Id != draft.Id,
+            "previous draft preview");
+        // Change selection and issue Delete in the same UI turn, before its asynchronous preview.
+        Select(drafts.FindIndex(row => row.Id == draft.Id));
+        Forms.Form? editor = null;
+        try
+        {
+            if (compose)
+            {
+                var open = (Task)type.GetMethod("OpenSelectedMessageAsync", Flags)!.Invoke(main, null)!;
+                Until(() => open.IsCompleted, "composer open");
+                open.GetAwaiter().GetResult();
+                editor = Forms.Application.OpenForms.Cast<Forms.Form>().Single(form => form.GetType().Name == "ComposeForm");
+                var subject = (Forms.TextBox)editor.GetType().GetField("_subject", Flags)!.GetValue(editor)!;
+                Require(subject.Text == draft.Subject, "wrong draft opened");
+                subject.AppendText(" (unsaved change)");
+            }
+            using var connection = new SqliteConnection($"Data Source={services.Paths.DatabasePath};Pooling=False");
+            connection.Open();
+            using (var held = connection.BeginTransaction(deferred: false))
+            {
+                bool answered = false;
+                using var answer = new Forms.Timer { Interval = 20 };
+                answer.Tick += (_, _) =>
+                {
+                    var dialog = FindWindow("#32770", editor?.Text ?? "Delete draft");
+                    if (dialog == IntPtr.Zero) return;
+                    GetWindowThreadProcessId(dialog, out var pid);
+                    if (pid != Environment.ProcessId) return;
+                    answered = true;
+                    answer.Stop();
+                    SendMessage(GetDlgItem(dialog, compose ? 7 : 6), 0xF5, IntPtr.Zero, IntPtr.Zero);
+                };
+                answer.Start();
+                if (editor is not null) editor.Close();
+                else
+                {
+                    var key = (Action?)type.GetMethod("MainShortcut", Flags)!.Invoke(main, [Forms.Keys.Delete]);
+                    (key ?? throw new InvalidOperationException("Delete shortcut unavailable"))();
+                }
+                Until(() => answered, "discard confirmation");
+                // A held writer must leave the list painted and the UI still processing events.
+                var ticks = 0;
+                using var heartbeat = new Forms.Timer { Interval = 35 };
+                heartbeat.Tick += (_, _) => ticks++;
+                heartbeat.Start();
+                Until(() => ticks >= 3, "UI heartbeat during the draft write");
+                Require(list.VirtualListSize == drafts.Count, "draft list cleared during pending write");
+                held.Rollback();
+            }
+            Until(() => editor is null || editor.IsDisposed, "composer close");
+            Until(() => list.VirtualListSize == expected.Count, "draft to leave visible list");
+            Require(expected.SetEquals(((IReadOnlyList<object>)type.GetField("_rows", Flags)!.GetValue(main)!)
+                .Cast<OutgoingMessage>().Select(row => row.Id)), "different draft disappeared from the list");
+            var reopened = new MailkeepServices(services.Paths.Root);
+            Require(reopened.Database.GetOutgoing(draft.Id) is null
+                && expected.SetEquals(reopened.Database.ListOutgoing().Select(row => row.Id)), "incorrect persisted deletion");
+            Require(new OeDraftConversionReport(services.Paths).Run().Candidates.Length == 0, "converted original resurfaced");
+            if (screenshots is not null)
+            {
+                Directory.CreateDirectory(screenshots);
+                using var bitmap = new System.Drawing.Bitmap(main.Width, main.Height);
+                main.DrawToBitmap(bitmap, main.ClientRectangle);
+                bitmap.Save(Path.Combine(screenshots, scenario + ".png"));
+            }
+            Console.WriteLine($"PASS {scenario}: selected draft removed from list and reopened store, other drafts retained, UI responsive.");
+        }
+        finally { editor?.Dispose(); }
+    }
+
+    private static void Until(Func<bool> done, string description)
+    {
+        var clock = Stopwatch.StartNew();
+        while (!done())
+        {
+            Require(clock.Elapsed < TimeSpan.FromSeconds(12), "Timed out waiting for " + description);
+            Forms.Application.DoEvents();
+            Thread.Sleep(10);
+        }
+    }
+
+    private static void Require(bool condition, string message)
+    {
+        if (!condition) throw new InvalidOperationException(message);
+    }
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr FindWindow(string className, string title);
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window, out int pid);
+    [DllImport("user32.dll")] private static extern IntPtr GetDlgItem(IntPtr window, int id);
+    [DllImport("user32.dll")] private static extern IntPtr SendMessage(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
+}
