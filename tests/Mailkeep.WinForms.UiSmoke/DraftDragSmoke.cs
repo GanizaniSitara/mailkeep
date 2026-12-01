@@ -71,7 +71,7 @@ internal static class DraftDragSmoke
                     Until(() => services.Database.DraftFolder(draft.Id) == folder.Key);
                 }
                 else Drop(folder.Key, true);
-                Until(() => services.Database.DraftFolder(draft.Id) == folder.Key && list.VirtualListSize == 0);
+                Until(() => services.Database.DraftFolder(draft.Id) == folder.Key && list.VirtualListSize == 1);
                 tree.SelectedNode = Node(folder.Key);
                 Until(() => list.VirtualListSize == 1);
                 list.Items[0].Selected = true;
@@ -92,8 +92,10 @@ internal static class DraftDragSmoke
                 compose.Dispose();
                 Drop(LocalFolderKinds.Drafts, true);
                 Until(() => services.Database.DraftFolder(draft.Id) == LocalFolderKinds.Drafts && list.VirtualListSize == 0);
+                services.Database.MoveDrafts([draft.Id], folder.Key);
                 tree.SelectedNode = Node(LocalFolderKinds.Drafts);
-                Until(() => list.VirtualListSize == 1);
+                Until(() => list.VirtualListSize == 1 && ((IEnumerable<object>)type.GetField("_rows", flags)!.GetValue(main)!)
+                    .SingleOrDefault() is OutgoingMessage filed && filed.Id == draft.Id);
                 list.Items[0].Selected = true;
                 Drop(LocalFolderKinds.Outbox, false);
                 Check(services.Database.GetOutgoing(draft.Id)!.Status == OutgoingStates.Draft

@@ -14,7 +14,7 @@ internal static class DraftsListSmoke
     [DllImport("user32.dll")]
     private static extern IntPtr SendMessage(IntPtr handle, int message, IntPtr wParam, IntPtr lParam);
 
-    public static void Seed(MailkeepServices services)
+    public static void Seed(MailkeepServices services, bool overview = false)
     {
         for (var index = 0; index < 60; index++)
             services.Database.Upsert(new MessageInput(MailContract.ArchiveSource, "archive-fixture", "Inbox", $"inbox-{index}", null, 0,
@@ -26,13 +26,23 @@ internal static class DraftsListSmoke
                 128, true, 0, "Body", null, null));
         foreach (var subject in new[] { "Own draft one", "Own draft two", "Own draft three" })
             services.Send.SaveDraft("fixture-3", ["recipient@example.invalid"], subject, "Draft body");
+        if (overview)
+        {
+            var folder = services.Database.CreateLocalFolder("Filed drafts", null);
+            foreach (var subject in new[] { "Filed reply", "Filed letter" })
+            {
+                var draft = services.Send.SaveDraft("fixture-3", ["recipient@example.invalid"], subject, "Filed body");
+                services.Database.MoveDrafts([draft.Id], folder.Key);
+            }
+            return;
+        }
         // Queued, never sent: the fixture's identity points nowhere and nothing here delivers the Outbox.
         foreach (var subject in new[] { "Queued one", "Queued two", "Queued three", "Queued four", "Queued five" })
             services.Send.QueueAsync(services.Send.SaveDraft("fixture-3", ["recipient@example.invalid"], subject, "Queued body").Id)
                 .GetAwaiter().GetResult();
     }
 
-    public static void Run(string app, string root)
+    public static void Run(string app, string root, IReadOnlySet<string>? expectedDrafts, Action<IntPtr> capture)
     {
         Exception? failure = null;
         var thread = new Thread(() =>
@@ -40,14 +50,38 @@ internal static class DraftsListSmoke
             try
             {
                 System.Windows.Forms.Application.SetUnhandledExceptionMode(System.Windows.Forms.UnhandledExceptionMode.ThrowException);
+                System.Windows.Forms.WindowsFormsSynchronizationContext.AutoInstall = false;
+                SynchronizationContext.SetSynchronizationContext(new System.Windows.Forms.WindowsFormsSynchronizationContext());
                 var assembly = Assembly.LoadFrom(Path.Combine(Path.GetDirectoryName(Path.GetFullPath(app))!, "Mailkeep.WinForms.dll"));
                 var type = assembly.GetType("Mailkeep.WinForms.MainForm", true)!;
                 const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
-                var form = (System.Windows.Forms.Form)Activator.CreateInstance(type, [root])!;
+                using var form = (System.Windows.Forms.Form)Activator.CreateInstance(type, [root])!;
                 form.Show();
                 Pump(() => (bool)type.GetField("_ready", flags)!.GetValue(form)!, "window ready");
                 var tree = (System.Windows.Forms.TreeView)type.GetField("_localTree", flags)!.GetValue(form)!;
                 var list = (System.Windows.Forms.ListView)type.GetField("_messages", flags)!.GetValue(form)!;
+
+                if (expectedDrafts is not null)
+                {
+                    using var connection = new Microsoft.Data.Sqlite.SqliteConnection(
+                        new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder { DataSource = new AppPaths(root).DatabasePath, Pooling = false }.ToString());
+                    connection.Open();
+                    using var writer = connection.BeginTransaction(deferred: false);
+                    tree.SelectedNode = Node(tree, LocalFolderKinds.Drafts);
+                    Pump(() =>
+                    {
+                        if (list.VirtualListSize != expectedDrafts.Count + 40) return false;
+                        var items = Enumerable.Range(0, list.VirtualListSize).Select(i => list.Items[i]).ToArray();
+                        return expectedDrafts.SetEquals(items.Take(expectedDrafts.Count).Select(item => item.Name))
+                            && items.Skip(expectedDrafts.Count).All(item => item.Tag is MessageSummary);
+                    }, "all saved draft IDs and the imported rows while a writer holds the store");
+                    System.Windows.Forms.Application.DoEvents();
+                    form.Refresh();
+                    capture(form.Handle);
+                    Console.WriteLine($"PASS drafts-overview: {expectedDrafts.Count} saved draft IDs and 40 imported rows");
+                    writer.Rollback();
+                    return;
+                }
 
                 // Every folder, entered from a list scrolled to the bottom: the fault is in how a list is
                 // refilled, so no folder gets a pass for being the one that was reported.
@@ -70,7 +104,6 @@ internal static class DraftsListSmoke
                 }
                 if (failures.Count > 0) throw new InvalidOperationException("rows drawn off screen: " + string.Join("; ", failures));
                 Console.WriteLine("PASS drafts-list (every standard folder)");
-                form.Dispose();
             }
             catch (Exception error) { failure = error; }
         }) { IsBackground = true };

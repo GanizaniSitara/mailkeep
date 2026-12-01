@@ -434,8 +434,8 @@ if (scenario == "read-state")
     foreach (var original in services.Database.ListMessages().Where(message => message.Account == "local-fixture"))
         services.Database.Upsert(new MessageInput(MailContract.ArchiveSource, "archive-fixture", "Inbox", "copy:" + original.Id,
             null, 0, original.Subject, original.Sender, "Sender", [], original.Date, 128, false, 0, "Imported copy", null, null));
-if (scenario == "drafts-list")
-    DraftsListSmoke.Seed(services);
+if (scenario is "drafts-list" or "drafts-overview")
+    DraftsListSmoke.Seed(services, overview: scenario == "drafts-overview");
 if (scenario == "split-restore")
     services.Database.SetSetting("window.layout", System.Text.Json.JsonSerializer.Serialize(new
     {
@@ -690,9 +690,11 @@ try
         SearchWorkflowSmoke.Run(app, root, services, scenario, Option(args, "--screenshots"));
         return 0;
     }
-    if (scenario == "drafts-list")
+    if (scenario is "drafts-list" or "drafts-overview")
     {
-        DraftsListSmoke.Run(app, root);
+        DraftsListSmoke.Run(app, root, scenario == "drafts-overview"
+            ? services.Database.ListOutgoing(OutgoingStates.Draft).Select(d => d.Id).ToHashSet() : null,
+            handle => CaptureWindow(handle, Option(args, "--screenshots"), "drafts-overview"));
         return 0;
     }
     if (scenario == "find-latency")

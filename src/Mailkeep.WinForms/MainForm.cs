@@ -1342,7 +1342,7 @@ internal sealed partial class MainForm : Form
                         key is null
                             ? (IReadOnlyList<OutgoingMessage>)[]
                             : outgoingState == OutgoingStates.Outbox ? _services.Database.ListOutbox(500)
-                            : _services.Database.ListDraftsInFolder(key, 500),
+                            : _services.Database.ListDraftsInFolder(outgoingState == OutgoingStates.Draft ? null : key, 500),
                         // What this mailbox holds of its own, in any folder: an imported copy of any of it is
                         // the same message twice, wherever the mailbox's copy has since been filed.
                         outgoingState is not null ? [] : _services.Database.ListHeads(MailContract.LiveSource).Where(head => scoped.Contains(head.Account))
@@ -1401,9 +1401,8 @@ internal sealed partial class MainForm : Form
             else if (_selectedLocalFolder is LocalFolderKinds.Drafts or LocalFolderKinds.Outbox)
             {
                 var isDrafts = _selectedLocalFolder == LocalFolderKinds.Drafts;
-                var state = isDrafts ? OutgoingStates.Draft : OutgoingStates.Outbox;
-                var queued = await Task.Run(() => isDrafts ? _services.Database.ListDraftsInFolder(LocalFolderKinds.Drafts, 500)
-                    : _services.Database.ListOutgoing(state, 500));
+                var queued = await Task.Run(() => isDrafts ? _services.Database.ListDraftsInFolder(null, 500)
+                    : _services.Database.ListOutgoing(OutgoingStates.Outbox, 500));
                 if (IsDisposed || Disposing || generation != _loadGeneration) return;
                 ReplaceOutgoing(queued);
                 _folderBand.Text = isDrafts ? "Drafts" : "Outbox";
