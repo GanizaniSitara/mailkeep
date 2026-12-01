@@ -78,6 +78,19 @@ internal sealed partial class HtmlEditor : WebView2
     public void Command(string command, string? value = null)
     {
         if (Failed || !_ready || CoreWebView2 is null) return;
+        if (command is "cut" or "copy" or "paste")
+        {
+            // Dispatch a native editing command to this WebView's current selection.
+            // Scripted document.execCommand("paste") cannot read the system clipboard.
+            Focus();
+            var payload = System.Text.Json.JsonSerializer.Serialize(new
+            {
+                type = "rawKeyDown",
+                commands = new[] { char.ToUpperInvariant(command[0]) + command[1..] }
+            });
+            _ = CoreWebView2.CallDevToolsProtocolMethodAsync("Input.dispatchKeyEvent", payload);
+            return;
+        }
         var argument = value is null ? "null" : System.Text.Json.JsonSerializer.Serialize(value);
         _ = CoreWebView2.ExecuteScriptAsync($"document.execCommand({System.Text.Json.JsonSerializer.Serialize(command)}, false, {argument})");
     }
@@ -127,7 +140,7 @@ internal sealed partial class HtmlEditor : WebView2
     {
         const string csp = "default-src 'none'; img-src data: https: http:; style-src 'unsafe-inline'; font-src data:";
         return "<!doctype html><html><head><meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"" + csp + "\">"
-            + "<style>body{font-family:Arial,sans-serif;font-size:10pt;margin:8px;outline:none}</style></head>"
+            + "<style>body{font-family:Arial,sans-serif;font-size:10pt;margin:0;padding:8px;box-sizing:border-box;min-height:100vh;outline:none}</style></head>"
             + "<body contenteditable=\"true\" spellcheck=\"true\">" + bodyHtml + "</body></html>";
     }
 

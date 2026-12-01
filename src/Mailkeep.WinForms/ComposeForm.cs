@@ -36,6 +36,7 @@ internal sealed partial class ComposeForm : Form
     private TableLayoutPanel? _attachmentRow;
     private bool _finishing;
     private bool _discard;
+    private Control? _editTarget;
 
     public ComposeForm(IReadOnlyList<SendingIdentity> readyIdentities, ComposeSeed seed) : this(readyIdentities, seed, null) { }
 
@@ -79,11 +80,16 @@ internal sealed partial class ComposeForm : Form
         var menu = Menu();
         Controls.Add(menu);
         MainMenuStrip = menu;
+        foreach (var target in new Control[] { _to, _cc, _bcc, _subject, _plain, _editor })
+            target.Enter += (_, _) => _editTarget = target;
         _editor.ShortcutAction = ComposeShortcut;
         EnableAddressing();
 
         Shown += async (_, _) =>
         {
+            var startInBody = _to.TextLength > 0;
+            if (!startInBody) _to.Focus();
+            var initialFocus = ActiveControl;
             // No runtime folder, as in a test harness, means the page stays plain text.
             if (_dataFolder is not null) await _editor.StartAsync(_dataFolder);
             if (_dataFolder is null || _editor.Failed)
@@ -93,9 +99,11 @@ internal sealed partial class ComposeForm : Form
                 _plain.Text = seed.Body;
             }
             else _editor.Load(seed.BodyHtml ?? TextAsHtml(seed.Body));
-            if (_to.Text.Length == 0) _to.Focus();
-            else if (_plain.Visible) _plain.Focus();
-            else _editor.FocusBody();
+            if (startInBody && ContainsFocus && ActiveControl == initialFocus)
+            {
+                if (_plain.Visible) _plain.Focus();
+                else _editor.FocusBody();
+            }
         };
         FormClosing += OnClosing;
     }
@@ -413,19 +421,19 @@ internal sealed partial class ComposeForm : Form
 
     private void Command(string command, string? value = null)
     {
-        if (_plain.Visible)
+        if (command is "cut" or "copy" or "paste" or "undo" or "selectAll" && _editTarget is TextBoxBase field)
         {
             switch (command)
             {
-                case "undo": _plain.Undo(); break;
-                case "cut": _plain.Cut(); break;
-                case "copy": _plain.Copy(); break;
-                case "paste": _plain.Paste(); break;
-                case "selectAll": _plain.SelectAll(); break;
+                case "undo": field.Undo(); break;
+                case "cut": field.Cut(); break;
+                case "copy": field.Copy(); break;
+                case "paste": field.Paste(); break;
+                case "selectAll": field.SelectAll(); break;
             }
             return;
         }
-        _editor.Command(command, value);
+        if (!_plain.Visible) _editor.Command(command, value);
     }
 
     private void InsertLink()

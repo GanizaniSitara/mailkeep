@@ -39,6 +39,7 @@ internal static class ComposeToolsSmoke
             Check(Controls(options).OfType<Forms.ComboBox>().Single(control => control.AccessibleName == "Tab after To").SelectedIndex == 1, "preference not loaded");
             Check(Controls(options).OfType<Forms.TextBox>().Single(control => control.AccessibleName == "Signature").Text == "Fixture signature", "signature not loaded");
         }
+        var clipboardFailures = new List<string>();
         foreach (var html in new[] { false, true })
         {
             Console.WriteLine("CHECK compose-tools html=" + html);
@@ -77,12 +78,26 @@ internal static class ComposeToolsSmoke
                 Check(input.Text == "typed", "compose typing failed: " + field);
                 Forms.Clipboard.SetText(" pasted"); Forms.SendKeys.SendWait("^v"); Pump(100);
                 Check(input.Text == "typed pasted", "compose Ctrl+V failed: " + field);
+                input.SelectAll();
+                Tool("Copy").PerformClick(); Pump(100);
+                if (Forms.Clipboard.GetText() != "typed pasted") clipboardFailures.Add($"toolbar Copy {field} html={html}");
+                Forms.Clipboard.SetText("new field");
+                var edit = compose.MainMenuStrip!.Items.OfType<Forms.ToolStripMenuItem>().Single(item => item.Text == "&Edit");
+                edit.DropDownItems.OfType<Forms.ToolStripMenuItem>().Single(item => item.Text == "&Paste").PerformClick(); Pump(120);
+                if (input.Text != "new field") clipboardFailures.Add($"Edit Paste {field} html={html}");
                 input.Text = previous;
             }
             compose.Activate();
             if (html)
             {
                 editor.Focus();
+                Await((Task)core.ExecuteScriptAsync("document.body.innerHTML='';document.body.blur();"));
+                var point = "{\"x\":100,\"y\":100,\"button\":\"left\",\"clickCount\":1,";
+                Await((Task)core.CallDevToolsProtocolMethodAsync("Input.dispatchMouseEvent", point + "\"type\":\"mousePressed\"}"));
+                Await((Task)core.CallDevToolsProtocolMethodAsync("Input.dispatchMouseEvent", point + "\"type\":\"mouseReleased\"}"));
+                Forms.Clipboard.SetText("blank message"); Forms.SendKeys.SendWait("^v"); Pump(150);
+                if (Await((Task<string>)editor.GetType().GetMethod("GetTextAsync")!.Invoke(editor, null)!) != "blank message")
+                    clipboardFailures.Add("Ctrl+V after clicking the empty HTML body");
                 Await((Task)core.ExecuteScriptAsync("document.body.innerHTML='';document.body.focus();"));
             }
             else { plain.Focus(); plain.SelectAll(); }
@@ -94,6 +109,26 @@ internal static class ComposeToolsSmoke
             // Chromium preserves a pasted leading space as &nbsp; in contenteditable.
             Check(pastedBody.Replace('\u00a0', ' ') == "typed pasted",
                 "compose body Ctrl+V failed html=" + html + ": " + System.Text.Json.JsonSerializer.Serialize(pastedBody));
+            Forms.SendKeys.SendWait("^a"); Pump(100); Forms.SendKeys.SendWait("^c"); Pump(150);
+            var copied = Forms.Clipboard.GetText().Replace('\u00a0', ' ').TrimEnd();
+            if (copied != "typed pasted")
+                clipboardFailures.Add($"keyboard Copy body html={html}: {System.Text.Json.JsonSerializer.Serialize(copied)}");
+            Forms.Clipboard.SetText("body replacement");
+            Tool("Paste").PerformClick(); Pump(200);
+            var replacement = html ? Await((Task<string>)editor.GetType().GetMethod("GetTextAsync")!.Invoke(editor, null)!) : plain.Text;
+            if (replacement != "body replacement") clipboardFailures.Add($"toolbar Paste body html={html}");
+            Forms.SendKeys.SendWait("^a"); Pump(50); Forms.Clipboard.SetText("clipboard sentinel");
+            Tool("Copy").PerformClick(); Pump(150);
+            if (Forms.Clipboard.GetText().TrimEnd() != "body replacement") clipboardFailures.Add($"toolbar Copy body html={html}");
+            if (html)
+            {
+                Await((Task)core.ExecuteScriptAsync("document.body.innerHTML='<b>bold fixture</b>';document.body.focus();document.execCommand('selectAll')"));
+                Tool("Copy").PerformClick(); Pump(150);
+                Await((Task)core.ExecuteScriptAsync("document.body.innerHTML='';document.body.focus()"));
+                Tool("Paste").PerformClick(); Pump(200);
+                var bold = Await((Task<string>)core.ExecuteScriptAsync("Array.from(document.body.querySelectorAll('*')).some(e=>e.textContent==='bold fixture' && Number(getComputedStyle(e).fontWeight)>=600)"));
+                if (bold != "true") clipboardFailures.Add("formatted body copy and paste");
+            }
             plain.Text = "mispellled";
             Console.WriteLine("PASS compose typing and native Ctrl+V: To, CC, BCC, Subject, body html=" + html);
             if (!html && screenshots is not null)
@@ -203,6 +238,7 @@ internal static class ComposeToolsSmoke
             type.GetField("_discard", Flags)!.SetValue(compose, true); compose.Close();
         }
         services.Database.SetSetting("compose.tab_after_to", "subject");
+        Check(clipboardFailures.Count == 0, "Clipboard failures: " + string.Join(", ", clipboardFailures));
         Console.WriteLine("PASS compose-tools native-to-tab=subject,legacy-body,cc,suggestions subject-tab=body shift-tab=backwards options=save,cancel,persist find=f4,next,wrap,html names=unique,ambiguous,cancel signature=plain,html spelling=f7,cancel,format-preserved help=f1");
     }
     private static object? Get(object value, string field) => value.GetType().GetField(field, Flags)!.GetValue(value);
