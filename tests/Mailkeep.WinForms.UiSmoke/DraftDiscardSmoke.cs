@@ -39,6 +39,8 @@ internal static class DraftDiscardSmoke
         // Change selection and issue Delete in the same UI turn, before its asynchronous preview.
         Select(drafts.FindIndex(row => row.Id == draft.Id));
         Forms.Form? editor = null;
+        Forms.TreeNode? draftNode = null;
+        var afterUnlock = new Stopwatch();
         try
         {
             if (compose)
@@ -51,6 +53,7 @@ internal static class DraftDiscardSmoke
                 Require(subject.Text == draft.Subject, "wrong draft opened");
                 subject.AppendText(" (unsaved change)");
             }
+            using var busyArchive = scenario.Contains("-busy-") ? HoldUnrelatedArchive(services) : null;
             if (scenario.Contains("-preview-"))
             {
                 // Commit on another connection while the selected row's preview is still posted.
@@ -88,10 +91,18 @@ internal static class DraftDiscardSmoke
                 heartbeat.Start();
                 Until(() => ticks >= 3, "UI heartbeat during the draft write");
                 Require(list.VirtualListSize == drafts.Count, "draft list cleared during pending write");
+                var tree = (Forms.TreeView)type.GetField("_localTree", Flags)!.GetValue(main)!;
+                draftNode = tree.SelectedNode ?? throw new InvalidOperationException("Drafts not selected");
+                afterUnlock.Start();
                 held.Rollback();
             }
             Until(() => editor is null || editor.IsDisposed, "composer close");
             Until(() => previewError || list.VirtualListSize == expected.Count, "draft to leave visible list");
+            if (draftNode is not null)
+            {
+                Console.WriteLine($"Draft disappeared {afterUnlock.ElapsedMilliseconds} ms after the fixture writer released.");
+                Require(draftNode.TreeView is not null, "discard rebuilt the folder tree");
+            }
             Require(!previewError, "discarded draft opened a stale preview error dialog");
             Require(expected.SetEquals(((IReadOnlyList<object>)type.GetField("_rows", Flags)!.GetValue(main)!)
                 .Cast<OutgoingMessage>().Select(row => row.Id)), "different draft disappeared from the list");
@@ -112,6 +123,32 @@ internal static class DraftDiscardSmoke
             Console.WriteLine($"PASS {scenario}: selected draft removed from list and reopened store, other drafts retained, UI responsive.");
         }
         finally { editor?.Dispose(); }
+    }
+
+    // Model a slow, unrelated archive reference check while the actual draft database is writable.
+    private static SqliteConnection HoldUnrelatedArchive(MailkeepServices services)
+    {
+        var location = Path.Combine(services.Paths.Root, "busy-test-archive");
+        var file = Path.Combine(location, "other", FolderBundle.FileName);
+        Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+        using (var bundle = FolderBundle.Create(file, "Other", "local"))
+            bundle.Add("Subject: unrelated\r\n\r\nFixture"u8.ToArray(), false, "other");
+        ArchiveManifest.Register(location, file);
+        new ArchiveStore(services.Paths).Add(location);
+        using (var db = new SqliteConnection($"Data Source={services.Paths.DatabasePath};Pooling=False"))
+        {
+            db.Open();
+            using var queue = db.CreateCommand();
+            queue.CommandText = "INSERT INTO blob_gc_candidates(raw_path) VALUES($path)";
+            queue.Parameters.AddWithValue("$path", services.Blobs.Put("Unreferenced fixture bytes"u8.ToArray()));
+            queue.ExecuteNonQuery();
+        }
+        var locked = new SqliteConnection($"Data Source={file};Pooling=False");
+        locked.Open();
+        using var hold = locked.CreateCommand();
+        hold.CommandText = "PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE;";
+        hold.ExecuteNonQuery();
+        return locked;
     }
 
     private static void Until(Func<bool> done, string description)
