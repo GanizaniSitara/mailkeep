@@ -1345,10 +1345,10 @@ internal sealed partial class MainForm : Form
                             : _services.Database.ListDraftsInFolder(key, 500),
                         // What this mailbox holds of its own, in any folder: an imported copy of any of it is
                         // the same message twice, wherever the mailbox's copy has since been filed.
-                        _services.Database.ListHeads(MailContract.LiveSource).Where(head => scoped.Contains(head.Account))
+                        outgoingState is not null ? [] : _services.Database.ListHeads(MailContract.LiveSource).Where(head => scoped.Contains(head.Account))
                             .Select(head => (head.Subject, head.Sender, head.DateUtc)).ToHashSet(),
                         // And what it has deleted outright: a deletion made here is not undone by the import.
-                        _services.Database.LocalDeletionKeys(MailContract.LiveSource, MailContract.LocalCopyAccount));
+                        outgoingState is not null ? new HashSet<string>() : _services.Database.LocalDeletionKeys(MailContract.LiveSource, MailContract.LocalCopyAccount));
                 });
                 if (IsDisposed || Disposing || generation != _loadGeneration) return;
                 _folderBand.Text = archived.Display;
@@ -1511,12 +1511,18 @@ internal sealed partial class MainForm : Form
     private void RemoveRows(IEnumerable<long> ids)
     {
         var gone = ids.ToHashSet();
+        RemoveRows(row => row is MessageSummary message && gone.Contains(message.Id));
+    }
+
+    private void RemoveRows(Predicate<object> remove)
+    {
         var first = _messages.SelectedIndices.Count > 0 ? _messages.SelectedIndices.Cast<int>().Min() : -1;
-        var top = _messages.VirtualListSize > 0 ? At(_messages.TopItem?.Index ?? 0) as MessageSummary : null;
+        var selected = At(first);
+        var top = _messages.VirtualListSize > 0 ? At(_messages.TopItem?.Index ?? 0) : null;
         ++_loadGeneration;
         // Any preview still loading is for a row that may be among those gone.
         _previewGeneration++;
-        var remaining = _rows.Where(row => row is not MessageSummary message || !gone.Contains(message.Id)).ToArray();
+        var remaining = _rows.Where(row => !remove(row)).ToArray();
         _messages.BeginUpdate();
         try
         {
@@ -1529,11 +1535,11 @@ internal sealed partial class MainForm : Form
             _messages.VirtualListSize = _rows.Count;
             UpdateMessageCount();
             if (_rows.Count == 0) { ClearPreview(); return; }
-            var next = Math.Clamp(first, 0, _rows.Count - 1);
+            var next = selected is null ? -1 : Array.IndexOf(remaining, selected);
+            if (next < 0) next = Math.Clamp(first, 0, _rows.Count - 1);
             _messages.SelectedIndices.Add(next);
             _messages.Items[next].Focused = true;
-            var topIndex = top is null ? -1 : Array.FindIndex(remaining,
-                row => row is MessageSummary message && message.Id == top.Id);
+            var topIndex = top is null ? -1 : Array.IndexOf(remaining, top);
             if (topIndex >= 0) _messages.TopItem = _messages.Items[topIndex];
             _messages.EnsureVisible(next);
         }
@@ -3096,7 +3102,8 @@ internal sealed partial class MainForm : Form
 
     private async Task<bool> DiscardSavedDraftAsync(string id)
     {
-        var writing = Task.Run(() => _services.Send.DiscardDraft(id) || _services.Database.GetOutgoing(id) is null);
+        var clock = Stopwatch.StartNew();
+        var writing = Task.Run(() => _services.Database.CommitDraftDiscard(id) || _services.Database.GetOutgoing(id) is null);
         TrackFiling(writing);
         try
         {
@@ -3107,7 +3114,15 @@ internal sealed partial class MainForm : Form
             if (!IsDisposed && !Disposing) ShowError("Could not discard draft", error);
             return false;
         }
-        if (!IsDisposed && !Disposing) await RefreshAfterComposeAsync();
+        if (!IsDisposed && !Disposing)
+        {
+            bool IsDiscarded(object row) => row is OutgoingMessage draft && draft.Id == id;
+            if (_rows.Any(IsDiscarded)) RemoveRows(IsDiscarded);
+            TimingLog.Mark($"draft discard: committed and list updated in {clock.ElapsedMilliseconds} ms");
+            // Refresh only the current view (including its 500-draft window). The editor may close
+            // as soon as the write commits. Discarding unsent mail changes no sidebar badge.
+            LoadMessages();
+        }
         return true;
     }
 

@@ -1869,7 +1869,16 @@ public sealed partial class MailDatabase
     public bool DeleteDraft(string id)
     {
         Initialize();
-        using var connection = Open();
+        if (!CommitDraftDiscard(id)) return false;
+        SweepUnreferencedBlobs(discoverOrphans: false, onlyUnchecked: true);
+        return true;
+    }
+
+    /// <summary>Discard from an initialized mailbox. Drafts live in the coordinator. Its delete
+    /// trigger durably queues the raw file for reference checks by the desktop's idle worker.</summary>
+    public bool CommitDraftDiscard(string id)
+    {
+        using var connection = Open(flushFolders: false);
         using var transaction = connection.BeginTransaction();
         using var command = connection.CreateCommand();
         command.Transaction = transaction;
@@ -1888,7 +1897,6 @@ public sealed partial class MailDatabase
         origin.Parameters.AddWithValue("$id", id);
         origin.ExecuteNonQuery();
         transaction.Commit();
-        SweepUnreferencedBlobs(discoverOrphans: false, onlyUnchecked: true);
         return true;
     }
 

@@ -51,6 +51,22 @@ public sealed class BlobCleanupTests : IDisposable
     }
 
     [Fact]
+    public void DesktopDraftDiscardCommitsAndLeavesDurableCleanupForIdle()
+    {
+        var path = services.Blobs.Put(raw);
+        var file = services.Blobs.FullPath(path);
+        var draft = services.Database.SaveDraft("fixture", [], [], [], "Disposable draft", "Body", rawPath: path);
+        Assert.True(services.Database.CommitDraftDiscard(draft.Id));
+        var reopened = new MailkeepServices(root);
+        Assert.Null(reopened.Database.GetOutgoing(draft.Id));
+        Assert.True(File.Exists(file));
+        var sweep = reopened.Database.SweepUnreferencedBlobs(discoverOrphans: false, onlyUnchecked: true);
+        Assert.Null(sweep.Warning);
+        Assert.Equal(1, sweep.Removed);
+        Assert.False(File.Exists(file));
+    }
+
+    [Fact]
     public void MissingArchiveEvidenceDefersCleanupAndAReadableManifestProtectsItsMime()
     {
         var path = services.Blobs.Put(raw); var file = services.Blobs.FullPath(path);
