@@ -2362,6 +2362,9 @@ internal sealed partial class MainForm : Form
             await RunBusyAsync(null, $"Checking {account.Address}…", async () =>
             {
                 var result = await Task.Run(() => _services.Sync.SyncAsync(account.Name, receiveProgress: receiveProgress, cancellationToken: receiveToken));
+                if (IsDisposed || Disposing) return;
+                if (result.Ok) TaskbarProgress.Clear(Handle);
+                else if (!receiveToken.IsCancellationRequested) TaskbarProgress.SetError(Handle);
                 await Task.Yield();
                 _receiveArrivalsPending |= result.NewCount > 0;
                 downloads?.Complete([result]);

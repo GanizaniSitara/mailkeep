@@ -10,7 +10,7 @@ using Forms = System.Windows.Forms;
 internal static class DownloadProgressSmoke
 {
     private const BindingFlags Flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
-    internal static async Task Run(string app, string root, MailkeepServices services, string? screenshots)
+    internal static async Task Run(string app, string root, MailkeepServices services, string? screenshots, bool taskbarRetry)
     {
         await using var pop = new ReceiveFixture(true) { HoldDownload = true };
         await using var imap = new ReceiveFixture(false) { HoldDownload = true };
@@ -35,6 +35,7 @@ internal static class DownloadProgressSmoke
         thread.SetApartmentState(ApartmentState.STA); thread.Start();
         Check(thread.Join(TimeSpan.FromSeconds(90)), "download progress test timed out");
         if (failure is not null) throw new InvalidOperationException("download progress failed", failure);
+        if (taskbarRetry) { Console.WriteLine("PASS single-account authentication failure turned the taskbar red and a successful retry cleared it"); return; }
         Console.WriteLine("PASS download-progress POP=2 IMAP=2 errors=stay-open/error-tab hidden-errors=reopened success=auto-dismissed main=responsive screen=centred single=no-duplicates automatic=no-focus-theft no-server-deletion");
 
         void RunUi()
@@ -56,6 +57,22 @@ internal static class DownloadProgressSmoke
             try
             {
                 main.Show(); Until(() => Get<bool>("_ready"));
+                if (taskbarRetry)
+                {
+                    var baseline = TaskbarRed();
+                    refused.ReleaseLogin.TrySetResult();
+                    var retryAccount = accounts[2];
+                    Await((Task)type.GetMethod("SyncOneAsync", Flags)!.Invoke(main, [retryAccount])!);
+                    Check(!services.Database.RecentFetches(1).Single().Ok, "fixture must first fail authentication");
+                    Until(() => TaskbarRed() > baseline + 80);
+                    TaskbarRed("failed");
+                    refused.RejectLogin = false;
+                    Await((Task)type.GetMethod("SyncOneAsync", Flags)!.Invoke(main, [retryAccount])!);
+                    Check(services.Database.RecentFetches(1).Single().Ok, "fixture retry must succeed");
+                    Until(() => TaskbarRed() < baseline + 40);
+                    TaskbarRed("recovered");
+                    return;
+                }
                 main.Location = new System.Drawing.Point(0, 0);
                 var messages = Get<Forms.ListView>("_messages");
                 Until(() => messages.VirtualListSize >= 120);
@@ -201,6 +218,28 @@ internal static class DownloadProgressSmoke
                 using var image = new System.Drawing.Bitmap(Dialog().Width, Dialog().Height);
                 Dialog().DrawToBitmap(image, new System.Drawing.Rectangle(System.Drawing.Point.Empty, image.Size));
                 image.Save(Path.Combine(screenshots, name + ".png"));
+            }
+
+            int TaskbarRed(string? capture = null)
+            {
+                var screen = Forms.Screen.PrimaryScreen!;
+                var top = screen.WorkingArea.Bottom;
+                using var bitmap = new System.Drawing.Bitmap(screen.Bounds.Width, screen.Bounds.Bottom - top);
+                using var graphics = System.Drawing.Graphics.FromImage(bitmap);
+                graphics.CopyFromScreen(screen.Bounds.Left, top, 0, 0, bitmap.Size);
+                if (screenshots is not null && capture is not null)
+                {
+                    Directory.CreateDirectory(screenshots);
+                    bitmap.Save(Path.Combine(screenshots, "taskbar-" + capture + ".png"));
+                }
+                var red = 0;
+                for (var y = 0; y < bitmap.Height; y += 2)
+                    for (var x = 0; x < bitmap.Width; x += 2)
+                    {
+                        var pixel = bitmap.GetPixel(x, y);
+                        if (pixel.R > 65 && pixel.R > pixel.G * 1.7 && pixel.R > pixel.B * 1.7) red++;
+                    }
+                return red;
             }
         }
     }

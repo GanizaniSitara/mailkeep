@@ -669,9 +669,9 @@ try
         ComposeWindowSmoke.Run(app, root, services, Option(args, "--screenshots"), scenario == "compose-window-abort");
         return 0;
     }
-    if (scenario == "download-progress")
+    if (scenario is "download-progress" or "taskbar-retry")
     {
-        await DownloadProgressSmoke.Run(app, root, services, Option(args, "--screenshots"));
+        await DownloadProgressSmoke.Run(app, root, services, Option(args, "--screenshots"), scenario == "taskbar-retry");
         ExportFixtureDatabase();
         return 0;
     }
