@@ -1,4 +1,8 @@
 using System.IO.Pipes;
+using System.Diagnostics;
+using System.Security.Principal;
+using System.Text.Json;
+using Microsoft.Win32.SafeHandles;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
@@ -7,41 +11,46 @@ using Mailkeep.Infrastructure;
 
 namespace Mailkeep.WinForms;
 
-/// <summary>Mailkeep as the system mail handler. Windows starts the program with the mailto: link as its
-/// argument. When Mailkeep is already open, the new process passes the link to it over a named pipe and
-/// exits, so a link opens a compose in the running window rather than a second copy of the mailbox.</summary>
+internal sealed record LaunchRequest(string? Mailto, string? Archive, bool ShowArchive, bool Background);
+
+/// <summary>Routes desktop launches, including mailto links, to the window for the same mailbox.</summary>
 internal static class MailtoHandoff
 {
     [DllImport("user32.dll")]
     private static extern bool AllowSetForegroundWindow(int processId);
-    private const int AnyProcess = -1;
+    [DllImport("kernel32.dll")]
+    private static extern bool GetNamedPipeServerProcessId(SafePipeHandle pipe, out int processId);
 
     public static string? Find(string[] args) => args.FirstOrDefault(MailtoLink.IsMailto);
 
     /// <summary>One pipe per store, so a test copy run with --root never receives the live mailbox's links.</summary>
     public static string PipeName(string? root)
     {
-        var store = Path.GetFullPath(new AppPaths(root).Root).ToLowerInvariant();
+        var store = Path.TrimEndingDirectorySeparator(new AppPaths(root).Root).ToLowerInvariant();
         var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(store)))[..16];
-        return "Mailkeep.Mailto." + hash;
+        using var process = Process.GetCurrentProcess();
+        using var identity = WindowsIdentity.GetCurrent();
+        return $"Mailkeep.Desktop.{identity.User}.{process.SessionId}.{hash}";
     }
 
-    /// <summary>True when a running Mailkeep took the link.</summary>
-    public static bool TryHandOff(string? root, string link)
+    /// <summary>Elect a mailbox window before opening its store. A second launch can arrive before
+    /// that window is ready to listen, or while the previous owner is exiting.</summary>
+    public static bool TakeOwnershipOrForward(Mutex owner, string name, LaunchRequest launch)
     {
-        try
+        var elapsed = Stopwatch.StartNew();
+        while (true)
         {
-            using var pipe = new NamedPipeClientStream(".", PipeName(root), PipeDirection.Out);
-            pipe.Connect(500);
-            // The clicked link gave this process the right to bring a window forward; pass it on.
-            AllowSetForegroundWindow(AnyProcess);
+            try { if (owner.WaitOne(0)) return true; }
+            catch (AbandonedMutexException) { return true; }
+            if (launch.Background && launch.Mailto is null && launch.Archive is null && !launch.ShowArchive) return false;
+            using var pipe = new NamedPipeClientStream(".", name, PipeDirection.Out, PipeOptions.CurrentUserOnly);
+            try { pipe.Connect(250); }
+            catch (TimeoutException) when (elapsed.Elapsed < TimeSpan.FromSeconds(15)) { continue; }
+            if (!launch.Background && GetNamedPipeServerProcessId(pipe.SafePipeHandle, out var pid))
+                AllowSetForegroundWindow(pid);
             using var writer = new StreamWriter(pipe, new UTF8Encoding(false));
-            writer.Write(link);
-            return true;
-        }
-        catch (Exception)
-        {
-            return false;   // Nothing is listening: this process becomes the running Mailkeep.
+            writer.Write(JsonSerializer.Serialize(launch));
+            return false;
         }
     }
 }
@@ -50,10 +59,9 @@ internal sealed partial class MainForm
 {
     private readonly CancellationTokenSource _mailtoListening = new();
 
-    /// <summary>Takes links handed over by later launches, until this window closes.</summary>
-    internal void ListenForMailto(string? root)
+    /// <summary>Takes requests from later launches until this window closes.</summary>
+    internal void ListenForLaunches(string name)
     {
-        var name = MailtoHandoff.PipeName(root);
         FormClosed += (_, _) => _mailtoListening.Cancel();
         _ = Task.Run(async () =>
         {
@@ -65,14 +73,28 @@ internal sealed partial class MainForm
                         PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
                     await pipe.WaitForConnectionAsync(_mailtoListening.Token);
                     using var reader = new StreamReader(pipe, Encoding.UTF8);
-                    var link = await reader.ReadToEndAsync(_mailtoListening.Token);
-                    if (MailtoLink.IsMailto(link) && IsHandleCreated)
-                        BeginInvoke(new Action(() => ComposeMailtoWhenReady(link)));
+                    var request = JsonSerializer.Deserialize<LaunchRequest>(await reader.ReadToEndAsync(_mailtoListening.Token));
+                    if (request is not null)
+                        BeginInvoke(new Action(() => HandleLaunch(request, first: false)));
                 }
                 catch (OperationCanceledException) { return; }
+                catch (InvalidOperationException) when (_mailtoListening.IsCancellationRequested) { return; }
+                catch (JsonException) { } // An incomplete request must not stop the listener.
                 catch (IOException) { await Task.Delay(250); }   // a broken handover; keep listening
             }
         });
+    }
+
+    internal void HandleLaunch(LaunchRequest launch, bool first)
+    {
+        if (!first && !launch.Background)
+        {
+            if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+            var window = Application.OpenForms.Cast<Form>().LastOrDefault(form => form.Visible && form.Modal) ?? this;
+            window.Activate();
+        }
+        if (launch.Mailto is { } link && MailtoLink.IsMailto(link)) ComposeMailtoWhenReady(link);
+        if (launch.Archive is not null || launch.ShowArchive) AttachArchiveWhenReady(launch.Archive, launch.ShowArchive);
     }
 
     /// <summary>Opens a compose for the link once the mailbox has loaded: a link that starts Mailkeep arrives

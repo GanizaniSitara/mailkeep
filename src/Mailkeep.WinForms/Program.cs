@@ -5,13 +5,31 @@ namespace Mailkeep.WinForms;
 internal static class Program
 {
     [STAThread]
-    private static void Main(string[] args)
+    private static int Main(string[] args)
     {
         StartupDiagnostics.Start();
         TimingLog.Mark("Main entered");
         var root = Option(args, "--root");
-        var mailto = MailtoHandoff.Find(args);
-        if (mailto is not null && StartupDiagnostics.Time("MailtoHandoff.TryHandOff", () => MailtoHandoff.TryHandOff(root, mailto))) return;
+        var launch = new LaunchRequest(MailtoHandoff.Find(args), Option(args, "--attach-archive"),
+            args.Contains("--show-archive"), args.Contains("--no-activate", StringComparer.OrdinalIgnoreCase));
+        var name = MailtoHandoff.PipeName(root);
+        using var owner = new Mutex(false, name);
+        try
+        {
+            if (!MailtoHandoff.TakeOwnershipOrForward(owner, name, launch)) return 0;
+        }
+        catch (Exception error) when (error is IOException or TimeoutException or UnauthorizedAccessException)
+        {
+            Record(root, error);
+            return 1;
+        }
+        try { Run(root, name, launch); }
+        finally { owner.ReleaseMutex(); }
+        return 0;
+    }
+
+    private static void Run(string? root, string name, LaunchRequest launch)
+    {
         // A failure used to arrive as a bare sentence in a box — "A generic error occurred in GDI+" — with no
         // way to tell afterwards where it came from, and nothing in the event log because the box handles it.
         // Whatever goes wrong now writes down where it happened, so an intermittent fault leaves evidence.
@@ -25,15 +43,11 @@ internal static class Program
             Application.SetDefaultFont(new Font("Tahoma", 8.25f, FontStyle.Regular, GraphicsUnit.Point));
             Application.SetCompatibleTextRenderingDefault(false);
         });
-        var main = StartupDiagnostics.Time("MainForm constructor", () => new MainForm(root,
-            args.Contains("--no-activate", StringComparer.OrdinalIgnoreCase)));
+        var main = StartupDiagnostics.Time("MainForm constructor", () => new MainForm(root, launch.Background));
         StartupDiagnostics.Watch(main);
         TimingLog.Mark("window built");
-        if (!StartupDiagnostics.Skip("MAILTO")) StartupDiagnostics.Time("ListenForMailto", () => main.ListenForMailto(root));
-        if (mailto is not null) main.ComposeMailtoWhenReady(mailto);
-        // Test rig only (docs/vm-ui-regressions.md): attach an archive location and open the Archive window.
-        if (Option(args, "--attach-archive") is { } archive || args.Contains("--show-archive"))
-            main.AttachArchiveWhenReady(Option(args, "--attach-archive"), args.Contains("--show-archive"));
+        if (!StartupDiagnostics.Skip("MAILTO")) main.Shown += (_, _) => main.ListenForLaunches(name);
+        main.HandleLaunch(launch, first: true);
         try { Application.Run(main); }
         finally { if (StartupDiagnostics.Enabled) StartupDiagnostics.Finish(); }
     }

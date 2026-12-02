@@ -532,6 +532,11 @@ try
             digest: scenario.StartsWith("digest-rendering"), legacyInput: scenario.EndsWith("-legacy"), selectionAnchor: scenario == "selection-anchor");
         return 0;
     }
+    if (scenario == "single-instance")
+    {
+        SingleInstanceSmoke.Run(app, root);
+        return 0;
+    }
     if (scenario == "background-launch")
     {
         PaneNavigationSmoke.BackgroundLaunch(app, root, services, Option(args, "--screenshots"));
