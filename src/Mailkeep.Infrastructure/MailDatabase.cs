@@ -250,19 +250,30 @@ public sealed partial class MailDatabase
         EnsureRemoteQueue(connection);
         EnsureOutgoingIdentityColumn(connection);
         EnsureOutgoingHtmlColumn(connection);
-        // Native drafts keep their editable body, recipients and queue state in outgoing_messages.
-        // Filing changes only their folder link; the portable received-mail writer does not own them.
-        // The old conversion guard blocked this supported operation even for already-filed drafts.
-        using (var draftFiling = connection.CreateCommand())
-        {
-            draftFiling.CommandText = "DROP TRIGGER IF EXISTS bulk_logical_draft_guard";
-            draftFiling.ExecuteNonQuery();
-        }
+        EnsureSingleDraftFolder(connection);
         OeDraftConversion.EnsureSchema(connection);
         AdoptionCleanup.EnsureSchema(connection);
         EnsureStandardLocalFolders(connection);
         RenameLegacyArchiveSource(connection);
         FolderStorage.Initialize();
+    }
+
+    // Older clients file editable drafts by inserting links here. Keep the empty table for
+    // compatibility with their queue/discard paths, but make a new link impossible.
+    private static void EnsureSingleDraftFolder(SqliteConnection connection)
+    {
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='native_draft_placement_guard'";
+        if (command.ExecuteScalar() is not null) return;
+        using var transaction = connection.BeginTransaction();
+        command.Transaction = transaction;
+        command.CommandText = """
+            CREATE TRIGGER IF NOT EXISTS native_draft_placement_guard BEFORE INSERT ON draft_folders
+            BEGIN SELECT RAISE(ABORT,'Editable drafts belong in Drafts.'); END;
+            DELETE FROM draft_folders;
+            """;
+        command.ExecuteNonQuery();
+        transaction.Commit();
     }
 
     /// <summary>Imported mail used to be labelled with the client it came from. Stores written then are
@@ -2137,23 +2148,14 @@ public sealed partial class MailDatabase
         return result;
     }
 
-    public string DraftFolder(string id)
-    {
-        using var connection = OpenProjection();
-        using var command = connection.CreateCommand();
-        command.CommandText = "SELECT folder_key FROM draft_folders WHERE draft_id=$id";
-        command.Parameters.AddWithValue("$id", id);
-        return command.ExecuteScalar() as string ?? LocalFolderKinds.Drafts;
-    }
+    public string DraftFolder(string id) => LocalFolderKinds.Drafts;
 
     public IReadOnlyList<OutgoingMessage> ListDraftsInFolder(string? folder, int limit = 500)
     {
+        if (folder is not (null or LocalFolderKinds.Drafts)) return [];
         using var connection = OpenProjection();
         using var command = connection.CreateCommand();
-        command.CommandText = "SELECT " + OutgoingColumns + " FROM outgoing_messages WHERE status='draft'"
-            + (folder is null ? "" : " AND COALESCE((SELECT folder_key FROM draft_folders WHERE draft_id=outgoing_messages.id),'drafts')=$folder")
-            + " ORDER BY created_at DESC LIMIT $limit";
-        if (folder is not null) command.Parameters.AddWithValue("$folder", folder);
+        command.CommandText = "SELECT " + OutgoingColumns + " FROM outgoing_messages WHERE status='draft' ORDER BY created_at DESC LIMIT $limit";
         command.Parameters.AddWithValue("$limit", Math.Clamp(limit, 1, 1000));
         using var reader = command.ExecuteReader();
         var result = new List<OutgoingMessage>();
@@ -2161,33 +2163,19 @@ public sealed partial class MailDatabase
         return result;
     }
 
-    /// <summary>Changes only placement: filed drafts remain editable and cannot become queued by a move.</summary>
     public int MoveDrafts(IReadOnlyList<string> ids, string folder)
     {
-        using var connection = Open();
-        using var transaction = connection.BeginTransaction();
+        if (folder != LocalFolderKinds.Drafts) throw new InvalidOperationException("Editable drafts belong in Drafts.");
+        using var connection = OpenProjection();
         using var command = connection.CreateCommand();
-        command.Transaction = transaction;
-        command.CommandText = "SELECT kind FROM local_folders WHERE folder_key=$folder";
-        command.Parameters.AddWithValue("$folder", folder);
-        if (command.ExecuteScalar() is not string kind) throw new KeyNotFoundException("The destination folder no longer exists.");
-        if (kind == LocalFolderKinds.Outbox) throw new InvalidOperationException("Moving a draft cannot queue it for sending. Use Send from the composer.");
-        var changed = 0;
-        command.Parameters.Add("$id", SqliteType.Text);
-        foreach (var id in ids.Distinct(StringComparer.Ordinal))
-        {
-            command.Parameters["$id"].Value = id;
-            command.CommandText = "SELECT status FROM outgoing_messages WHERE id=$id";
-            if (command.ExecuteScalar() as string != OutgoingStates.Draft) throw new InvalidOperationException("Only saved drafts can be filed.");
-            command.CommandText = "SELECT folder_key FROM draft_folders WHERE draft_id=$id";
-            if ((command.ExecuteScalar() as string ?? LocalFolderKinds.Drafts) == folder) continue;
-            command.CommandText = folder == LocalFolderKinds.Drafts ? "DELETE FROM draft_folders WHERE draft_id=$id"
-                : "INSERT INTO draft_folders(draft_id,folder_key) VALUES($id,$folder) ON CONFLICT(draft_id) DO UPDATE SET folder_key=excluded.folder_key";
-            command.ExecuteNonQuery();
-            changed++;
-        }
-        transaction.Commit();
-        return changed;
+        command.CommandText = """
+            SELECT 1 FROM json_each($ids) requested
+            WHERE NOT EXISTS (SELECT 1 FROM outgoing_messages WHERE id=requested.value AND status='draft')
+            LIMIT 1
+            """;
+        command.Parameters.AddWithValue("$ids", JsonSerializer.Serialize(ids));
+        if (command.ExecuteScalar() is not null) throw new InvalidOperationException("Only saved drafts belong in Drafts.");
+        return 0;
     }
 
     public void QueueOutgoing(string id, string rawPath)

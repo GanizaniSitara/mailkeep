@@ -28,12 +28,8 @@ internal static class DraftsListSmoke
             services.Send.SaveDraft("fixture-3", ["recipient@example.invalid"], subject, "Draft body");
         if (overview)
         {
-            var folder = services.Database.CreateLocalFolder("Filed drafts", null);
-            foreach (var subject in new[] { "Filed reply", "Filed letter" })
-            {
-                var draft = services.Send.SaveDraft("fixture-3", ["recipient@example.invalid"], subject, "Filed body");
-                services.Database.MoveDrafts([draft.Id], folder.Key);
-            }
+            foreach (var subject in new[] { "Saved reply", "Saved letter" })
+                services.Send.SaveDraft("fixture-3", ["recipient@example.invalid"], subject, "Draft body");
             return;
         }
         // Queued, never sent: the fixture's identity points nowhere and nothing here delivers the Outbox.

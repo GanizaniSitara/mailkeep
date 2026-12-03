@@ -1984,13 +1984,6 @@ internal sealed partial class MainForm : Form
     private MessageSummary[] Selected()
         => _messages.SelectedIndices.Cast<int>().Select(At).OfType<MessageSummary>().ToArray();
 
-    private OutgoingMessage[] SelectedDrafts()
-    {
-        var rows = _messages.SelectedIndices.Cast<int>().Select(At).ToArray();
-        return rows.Length > 0 && rows.All(row => row is OutgoingMessage { Status: OutgoingStates.Draft })
-            ? rows.Cast<OutgoingMessage>().ToArray() : [];
-    }
-
     /// <summary>Every row in the folder, which is what Delete and Move then act on. The list is virtual, so
     /// the control is told once rather than asked to mark each row, and the pane is refreshed here because a
     /// selection made this way arrives as a range and not as a change of the current row.</summary>
@@ -2141,7 +2134,7 @@ internal sealed partial class MainForm : Form
             _subject.Text = $"{selected:N0} messages selected";
             var deletable = several.Any(message => message.Source != MailContract.ArchiveSource);
             if (_delete is not null) _delete.Enabled = deletable;
-            if (_move is not null) _move.Enabled = SelectedDrafts().Length > 0 || CanFileLocally(several) || several.Length > 0 && several.All(IsConnectedMessage);
+            if (_move is not null) _move.Enabled = several.Length == selected && (CanFileLocally(several) || several.All(IsConnectedMessage));
             _status.Text = $"{selected:N0} messages selected";
             return;
         }
@@ -2342,7 +2335,7 @@ internal sealed partial class MainForm : Form
             index => _services.Database.ExtractOutgoingAttachment(message.Id, index));
         _openHtml.Enabled = false;
         if (_print is not null) _print.Enabled = true;
-        if (_move is not null) _move.Enabled = message.Status == OutgoingStates.Draft;
+        if (_move is not null) _move.Enabled = false;
         UpdateComposeState();
     }
 
@@ -3275,48 +3268,8 @@ internal sealed partial class MainForm : Form
     /// still owns where those messages live, and moving one here would only be undone by the next sync.</summary>
     private void MoveMessage()
     {
-        if (SelectedDrafts() is { Length: > 0 } drafts)
-        {
-            var folders = _services.Database.ListLocalFolders().Where(folder => folder.Kind != LocalFolderKinds.Outbox).ToArray();
-            using var chooser = new FolderChoiceForm(folders, _services.Database.ListLocalFolders());
-            if (chooser.ShowDialog(this) == DialogResult.OK && chooser.Chosen is { } target)
-                _ = FileDraftsAsync(drafts, target.Key, target.Name);
-            return;
-        }
-        MoveMessages(Selected());
-    }
-
-    private async Task FileDraftsAsync(OutgoingMessage[] drafts, string folder, string name)
-    {
-        try
-        {
-            var from = new Dictionary<string, string>();
-            var undo = new UndoableMove(name, () =>
-            {
-                var count = 0;
-                foreach (var (id, earlier) in from)
-                    if (_services.Database.DraftFolder(id) == folder) count += _services.Database.MoveDrafts([id], earlier);
-                return count;
-            });
-            PushUndo(undo);
-            var writing = Task.Run(() =>
-            {
-                foreach (var draft in drafts) from[draft.Id] = _services.Database.DraftFolder(draft.Id);
-                return _services.Database.MoveDrafts(drafts.Select(draft => draft.Id).ToArray(), folder);
-            });
-            TrackFiling(writing);
-            int moved;
-            try { moved = await writing; }
-            catch
-            {
-                if (_undoMoves.TryPeek(out var top) && ReferenceEquals(top, undo)) _undoMoves.Pop();
-                throw;
-            }
-            if (IsDisposed) return;
-            await LoadMessagesAsync();
-            _status.Text = $"{moved:N0} drafts moved to {name} — still editable and unsent — Ctrl+Z to undo";
-        }
-        catch (Exception error) { if (!IsDisposed) { ShowError("Could not move the drafts", error); LoadMessages(); } }
+        var messages = Selected();
+        if (messages.Length == _messages.SelectedIndices.Count) MoveMessages(messages);
     }
 
     private void MoveMessages(MessageSummary[] chosen)

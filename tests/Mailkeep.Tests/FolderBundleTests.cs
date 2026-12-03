@@ -322,7 +322,6 @@ public sealed class FolderBundleTests : IDisposable
     [InlineData("mail")]
     [InlineData("child")]
     [InlineData("imported-child")]
-    [InlineData("draft")]
     [InlineData("native")]
     public void ArchivingAChildKeepsParentsThatStillHaveAUse(string retained)
     {
@@ -334,10 +333,6 @@ public sealed class FolderBundleTests : IDisposable
             case "mail": Add("live", "local", "user:arch", "b", Mime("b", "keep", "2019-01-01")); break;
             case "child": Exec("INSERT INTO local_folders(folder_key,parent_key,name,kind,sort_order,origin) VALUES('user:keep','user:arch','Keep','user',3,'local')"); break;
             case "imported-child": Exec("INSERT INTO archive_folders(source,account,folder) VALUES('archive','OE Classic','zz/Keep')"); break;
-            case "draft":
-                Exec("INSERT INTO outgoing_messages(id,created_at,updated_at) VALUES('draft','2026-01-01','2026-01-01')");
-                Exec("INSERT INTO draft_folders(draft_id,folder_key) VALUES('draft','user:arch')");
-                break;
             case "native": Exec("UPDATE local_folders SET origin='local' WHERE folder_key='user:arch'"); break;
         }
         var location = Path.Combine(Out, "archive");

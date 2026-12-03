@@ -85,7 +85,7 @@ public sealed class LogicalFolderStorageTests : IDisposable
     }
 
     [Fact]
-    public void FiledDraftCanMoveBetweenConvertedFoldersWithoutChangingOrQueueingItsContents()
+    public void ConvertedFoldersCannotOwnEditableDrafts()
     {
         services.Identities.Save([new SendingIdentity("draft-fixture", null, "Fixture", "draft@example.invalid", null,
             true, "custom", new OutgoingServerSettings("127.0.0.1", 1), null, null, "fixture", SendingIdentityStates.Ready)]);
@@ -93,7 +93,7 @@ public sealed class LogicalFolderStorageTests : IDisposable
         File.WriteAllText(attachment, "retained draft attachment");
         var draft = services.Send.SaveDraft("draft-fixture", ["to@example.invalid"], "Saved draft", "Plain body",
             ["cc@example.invalid"], ["bcc@example.invalid"], attachmentPaths: [attachment], bodyHtml: "<p>HTML body</p>");
-        services.Database.MoveDrafts([draft.Id], LocalFolderKinds.Inbox);
+        Assert.Throws<InvalidOperationException>(() => services.Database.MoveDrafts([draft.Id], LocalFolderKinds.Inbox));
         var folder = services.Database.CreateLocalFolder("Wednesday fixture", null);
         MakeLogical(LocalFolderKinds.Inbox);
         MakeLogical(folder.Key);
@@ -112,21 +112,13 @@ public sealed class LogicalFolderStorageTests : IDisposable
         var restarted = new MailkeepServices(root);
         restarted.Database.Initialize();
         var original = JsonSerializer.Serialize(draft);
-        for (var index = 0; index < 2; index++)
-        {
-            Assert.Equal(1, restarted.Database.MoveDrafts([draft.Id], folder.Key));
-            Assert.Empty(restarted.Database.ListDraftsInFolder(LocalFolderKinds.Inbox));
-            Assert.Equal(original, JsonSerializer.Serialize(Assert.Single(restarted.Database.ListDraftsInFolder(folder.Key))));
-            Assert.Equal("retained draft attachment", File.ReadAllText(restarted.Database.ExtractOutgoingAttachment(draft.Id, 0)));
-            Assert.Null(restarted.Database.ClaimNextOutgoing());
-            Assert.Empty(restarted.Database.ListOutgoing(OutgoingStates.Outbox));
-            Assert.Throws<InvalidOperationException>(() => restarted.Database.DeleteLocalFolder(folder.Key));
-            Assert.Contains(new FolderArchive(restarted.Paths).Move(folder.Key, Path.Combine(root, "archive"), false).Plan.Refusals,
-                reason => reason.Contains("draft"));
-            Assert.Equal(1, restarted.Database.MoveDrafts([draft.Id], LocalFolderKinds.Inbox));
-        }
-        Assert.Throws<InvalidOperationException>(() => restarted.Database.MoveDrafts([draft.Id], LocalFolderKinds.Outbox));
-        Assert.Equal(1, restarted.Database.MoveDrafts([draft.Id], LocalFolderKinds.Drafts));
+        Assert.Throws<InvalidOperationException>(() => restarted.Database.MoveDrafts([draft.Id], folder.Key));
+        Assert.Empty(restarted.Database.ListDraftsInFolder(LocalFolderKinds.Inbox));
+        Assert.Empty(restarted.Database.ListDraftsInFolder(folder.Key));
+        Assert.Equal(original, JsonSerializer.Serialize(Assert.Single(restarted.Database.ListDraftsInFolder(LocalFolderKinds.Drafts))));
+        Assert.Equal("retained draft attachment", File.ReadAllText(restarted.Database.ExtractOutgoingAttachment(draft.Id, 0)));
+        Assert.Null(restarted.Database.ClaimNextOutgoing());
+        Assert.Empty(restarted.Database.ListOutgoing(OutgoingStates.Outbox));
         Assert.Equal(original, JsonSerializer.Serialize(restarted.Database.GetOutgoing(draft.Id)));
     }
 
