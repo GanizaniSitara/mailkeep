@@ -78,8 +78,28 @@ internal static class ReceiveScopeSmoke
                 var fetches = services.Database.RecentFetches(10);
                 Check(fetches.Count(fetch => fetch.Account == "fixture-connected") == 1, "Connected refresh failed or checked Local mail");
                 Check(fetches.Count(fetch => fetch.Account == "fixture-local") == 2, "Connected refresh checked Local mail");
+                var overlapFailures = new List<string>();
+                foreach (var connectedFirst in new[] { true, false })
+                {
+                    var previousId = services.Database.RecentFetches(1).Single().Id;
+                    Action first = connectedFirst ? refresh.PerformClick : receive.PerformButtonClick;
+                    Action second = connectedFirst ? receive.PerformButtonClick : refresh.PerformClick;
+                    first();
+                    first();
+                    second();
+                    second();
+                    var queued = ((Forms.ToolStripStatusLabel)type.GetField("_status", flags)!.GetValue(main)!).Text!.Contains("queued");
+                    Until(() => !(bool)type.GetField("_syncRunning", flags)!.GetValue(main)!);
+                    var actual = services.Database.RecentFetches(10).Where(fetch => fetch.Id > previousId)
+                        .OrderBy(fetch => fetch.Id).Select(fetch => fetch.Account).ToArray();
+                    var expected = connectedFirst ? new[] { "fixture-connected", "fixture-local" } : new[] { "fixture-local", "fixture-connected" };
+                    var observation = $"requested={string.Join(",", expected)} fetched={string.Join(",", actual)} queued={queued}";
+                    Console.WriteLine(observation);
+                    if (!queued || !actual.SequenceEqual(expected)) overlapFailures.Add(observation);
+                }
+                Check(overlapFailures.Count == 0, string.Join(Environment.NewLine, overlapFailures));
                 Check(services.Database.ListOutgoing().Count == 0, "Fixture created or sent outgoing mail");
-                Console.WriteLine("PASS receive-scope button=local dropdown=local refresh=connected outgoing=0 loopback-only failed-pass-arrival-visible");
+                Console.WriteLine("PASS receive-scope button=local dropdown=local refresh=connected outgoing=0 loopback-only failed-pass-arrival-visible overlap-both-orders duplicate-coalesced");
 
                 void Complete(int count) => Until(() => services.Database.RecentFetches(10).Count == count
                     && !(bool)type.GetField("_syncRunning", flags)!.GetValue(main)!);

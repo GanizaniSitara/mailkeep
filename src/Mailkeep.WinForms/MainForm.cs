@@ -29,6 +29,8 @@ internal sealed partial class MainForm : Form
     private readonly ToolStripStatusLabel _status = new() { Spring = true, TextAlign = ContentAlignment.MiddleLeft };
     private readonly ToolStripProgressBar _syncProgress = new() { Visible = false, Width = 140, AccessibleName = "Send and Receive progress" };
     private bool _syncRunning;
+    private bool? _activeAccountPass;
+    private readonly Queue<(bool Connected, TaskCompletionSource<bool> Turn)> _queuedAccountPasses = new();
     private readonly System.Windows.Forms.Timer _autoSync = new() { Interval = 3 * 60 * 1000 };
     private ToolStripMenuItem _autoSyncItem = null!;
     private ToolStripSplitButton _receive = null!;
@@ -2347,11 +2349,12 @@ internal sealed partial class MainForm : Form
         _manualReceiveInputVersion = account.IsConnected ? null : _mailInputVersion;
         _syncProgress.Style = ProgressBarStyle.Marquee;
         _syncProgress.Visible = true;
-        var downloads = account.IsConnected ? null : BeginDownloads([account]);
-        var receiveProgress = DownloadReporter(downloads);
-        var receiveToken = _receiveCancellation?.Token ?? default;
+        DownloadProgressForm? downloads = null;
         try
         {
+            downloads = account.IsConnected ? null : BeginDownloads([account]);
+            var receiveProgress = DownloadReporter(downloads);
+            var receiveToken = _receiveCancellation?.Token ?? default;
             await RunBusyAsync(null, $"Checking {account.Address}…", async () =>
             {
                 var result = await Task.Run(() => _services.Sync.SyncAsync(account.Name, receiveProgress: receiveProgress, cancellationToken: receiveToken));
@@ -2371,7 +2374,7 @@ internal sealed partial class MainForm : Form
                 _status.Text = $"{account.Address}: {result.NewCount} new";
             }, showWaitCursor: false);
         }
-        finally { _manualReceiveInputVersion = null; downloads?.Complete([], "Receive stopped before completion"); EndDownloads(); _syncRunning = false; _syncProgress.Visible = false; _syncProgress.Style = ProgressBarStyle.Blocks; }
+        finally { _manualReceiveInputVersion = null; downloads?.Complete([], "Receive stopped before completion"); EndDownloads(); _syncProgress.Visible = false; _syncProgress.Style = ProgressBarStyle.Blocks; FinishSync(); }
     }
 
     /// <summary>OE Classic's Send/Receive drop-down: All, then each Local Mail account by address.
@@ -2395,8 +2398,17 @@ internal sealed partial class MainForm : Form
     private async Task SyncAccountsAsync(bool connected)
     {
         if (!RequireReady()) return;
-        if (_syncRunning) { _status.Text = "A refresh is already running…"; return; }
+        if (_syncRunning)
+        {
+            if (_activeAccountPass == connected || _queuedAccountPasses.Any(pass => pass.Connected == connected)) return;
+            var turn = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            _queuedAccountPasses.Enqueue((connected, turn));
+            _status.Text = connected ? "Refresh Connected queued…" : "Send / Receive queued…";
+            if (!await turn.Task) return;
+            if (IsDisposed || Disposing) { FinishSync(); return; }
+        }
         _syncRunning = true;
+        _activeAccountPass = connected;
         _manualReceiveInputVersion = connected ? null : _mailInputVersion;
         var failed = false;
         DownloadProgressForm? downloads = null;
@@ -2438,11 +2450,26 @@ internal sealed partial class MainForm : Form
             _manualReceiveInputVersion = null;
             downloads?.Complete([], "Receive stopped before completion");
             EndDownloads();
-            _syncRunning = false;
             _syncProgress.Visible = false;
             // A failed pass leaves the taskbar button red — "the last refresh had errors" — until the next one runs.
             if (failed) TaskbarProgress.SetError(Handle); else TaskbarProgress.Clear(Handle);
+            FinishSync();
         }
+    }
+
+    // Keep the receive slot reserved until the next UI continuation starts. A timer, another
+    // click or a window-close request must not slip between two accepted passes.
+    private void FinishSync()
+    {
+        _activeAccountPass = null;
+        while (_queuedAccountPasses.TryDequeue(out var next))
+        {
+            if (IsDisposed || Disposing) { next.Turn.SetResult(false); continue; }
+            _activeAccountPass = next.Connected;
+            next.Turn.SetResult(true);
+            return;
+        }
+        _syncRunning = false;
     }
 
     /// <summary>Live progress for a multi-account pass: the status bar counts completions and always
@@ -2549,9 +2576,9 @@ internal sealed partial class MainForm : Form
         {
             downloads?.Complete([], "Receive stopped before completion");
             EndDownloads();
-            _syncRunning = false;
             _syncProgress.Visible = false;
             if (failures > 0) TaskbarProgress.SetError(Handle); else TaskbarProgress.Clear(Handle);
+            FinishSync();
         }
     }
 
@@ -3685,7 +3712,7 @@ internal sealed partial class MainForm : Form
         {
             if (Showing()) _status.Text = $"{account.Address}: could not check for new mail — {FirstLine(error.Message)}";
         }
-        finally { _syncRunning = false; }
+        finally { FinishSync(); }
     }
 
     private void SelectTreeNode(TreeNode? node)
