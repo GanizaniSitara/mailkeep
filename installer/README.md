@@ -1,8 +1,13 @@
 # Mailkeep Beta MSI
 
-Private beta packaging, not a published release. The MSI installs for the current
-Windows user under `%LOCALAPPDATA%\Programs\Mailkeep`, without elevation. The GUI
-and CLI carry separate .NET runtimes; the CLI is in the `cli` subdirectory.
+The x64 MSI installs Mailkeep for the computer under `%ProgramFiles%\Mailkeep`.
+Installation requires administrator rights. The GUI and CLI carry separate
+.NET runtimes. The CLI is in the `cli` subdirectory.
+
+For a computer with an earlier per-user MSI, uninstall it from the account
+that installed it before installing the machine-wide package. On shared
+machines each user can remove their old per-user installation. Mailkeep keeps
+each user's mailbox and settings in their own profile across this transition.
 
 The package adds a Start menu shortcut and offers Mailkeep as a Windows mail
 handler. It does not change the protected default-app selection. Mail, settings
@@ -29,7 +34,7 @@ invented MIME mail, HTML, attachments, encrypted account bytes and preferences.
 It refuses existing mail/accounts/settings (preserving any diagnostics-only
 directory) and requires the independent Beta VM UUID.
 
-The independent Windows 10 Beta VM passed install, launch, upgrade, downgrade
+Earlier per-user packages on the independent Windows 10 Beta VM passed install, launch, upgrade, downgrade
 rejection, repair, uninstall and reinstall with byte-identical fixture mail and
 retained settings. The visible wizard, Start menu launch and HTML rendering also
 passed. Later lifecycle runs also cover upgrades between different application
