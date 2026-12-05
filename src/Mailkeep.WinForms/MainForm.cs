@@ -1306,7 +1306,22 @@ internal sealed partial class MainForm : Form
     /// the thread; only the filling of the list happens on it.</summary>
     private void LoadMessages() => _ = LoadMessagesAsync();
 
-    private Task LoadMessagesAsync() => LoadMailboxAsync(duringStartup: false);
+    private async Task LoadMessagesAsync()
+    {
+        var changingFolder = _ready && CurrentMessageScope != _shownMessageScope;
+        var label = _selectedAccount?.IsConnected == true ? "Inbox" : _localTree.SelectedNode?.Text.Split("  (")[0];
+        var load = LoadMailboxAsync(duringStartup: false);
+        var generation = _loadGeneration;
+        if (changingFolder && !load.IsCompleted && await Task.WhenAny(load, Task.Delay(150)) != load
+            && !load.IsCompleted && !IsDisposed && !Disposing && generation == _loadGeneration
+            && CurrentMessageScope != _shownMessageScope)
+        {
+            Show([]);
+            _folderBand.Text = label ?? "";
+            _status.Text = $"Opening {label}…";
+        }
+        await load;
+    }
 
     private async Task LoadMailboxAsync(bool duringStartup)
     {
@@ -1332,40 +1347,49 @@ internal sealed partial class MainForm : Form
                     LocalFolderKinds.Outbox => OutgoingStates.Outbox,
                     _ => null
                 };
-                var (imported, live, queued, here, gone) = await Task.Run(() =>
+                if (outgoingState is not null)
+                {
+                    var (saved, identities) = await Task.Run(() => (
+                        outgoingState == OutgoingStates.Draft ? _services.Database.ListDraftsInFolder(null, 500)
+                            : _services.Database.ListOutbox(500), _services.Identities.Load()));
+                    if (IsDisposed || Disposing || generation != _loadGeneration) return;
+                    _rowIdentities = identities;
+                    _folderBand.Text = archived.Display;
+                    _identityBand.Text = DefaultIdentityLabel(identities);
+                    if (!duringStartup && saved.Count > 0 && (_shownMessageScope != CurrentMessageScope || _rows.Count == 0))
+                    {
+                        Show(saved);
+                        _status.Text = $"Opening imported messages in {archived.Display}…";
+                    }
+                    var (history, marks) = await Task.Run(() =>
+                    {
+                        var messages = _services.Database.ListMessagesForAccounts([archived.Account], archived.ArchiveFolder,
+                            WholeFolder, MailContract.ArchiveSource);
+                        return (messages, ReadMessageMarks(messages));
+                    });
+                    if (IsDisposed || Disposing || generation != _loadGeneration) return;
+                    Show([.. saved, .. history], marks);
+                    var isDrafts = outgoingState == OutgoingStates.Draft;
+                    var own = saved.Count == 0 ? (isDrafts ? "nothing saved" : "nothing queued")
+                        : isDrafts ? $"{saved.Count:N0} saved — double-click to keep writing"
+                        : $"{saved.Count:N0} queued — use File > Send Outbox to deliver";
+                    _status.Text = $"{archived.Display} — {own}; {history.Count:N0} imported (read-only)";
+                    return;
+                }
+                var (imported, live, here, gone) = await Task.Run(() =>
                 {
                     var scoped = LocalScopedAccounts().ToHashSet(StringComparer.OrdinalIgnoreCase);
                     return (
                         _services.Database.ListMessagesForAccounts([archived.Account], archived.ArchiveFolder, WholeFolder,
                             MailContract.ArchiveSource),
-                        key is null || outgoingState is not null
-                            ? (IReadOnlyList<MessageSummary>)[]
-                            : _services.Database.ListMessagesForAccounts(scoped.ToArray(), key, WholeFolder),
-                        key is null
-                            ? (IReadOnlyList<OutgoingMessage>)[]
-                            : outgoingState == OutgoingStates.Outbox ? _services.Database.ListOutbox(500)
-                            : _services.Database.ListDraftsInFolder(outgoingState == OutgoingStates.Draft ? null : key, 500),
-                        // What this mailbox holds of its own, in any folder: an imported copy of any of it is
-                        // the same message twice, wherever the mailbox's copy has since been filed.
-                        outgoingState is not null ? [] : _services.Database.ListHeads(MailContract.LiveSource).Where(head => scoped.Contains(head.Account))
+                        key is null ? (IReadOnlyList<MessageSummary>)[] : _services.Database.ListMessagesForAccounts(scoped.ToArray(), key, WholeFolder),
+                        _services.Database.ListHeads(MailContract.LiveSource).Where(head => scoped.Contains(head.Account))
                             .Select(head => (head.Subject, head.Sender, head.DateUtc)).ToHashSet(),
-                        // And what it has deleted outright: a deletion made here is not undone by the import.
-                        outgoingState is not null ? new HashSet<string>() : _services.Database.LocalDeletionKeys(MailContract.LiveSource, MailContract.LocalCopyAccount));
+                        _services.Database.LocalDeletionKeys(MailContract.LiveSource, MailContract.LocalCopyAccount));
                 });
                 if (IsDisposed || Disposing || generation != _loadGeneration) return;
                 _folderBand.Text = archived.Display;
                 _identityBand.Text = DefaultIdentityLabel();
-                if (outgoingState is not null)
-                {
-                    _rowIdentities = _services.Identities.Load();
-                    Show([.. queued, .. imported]);
-                    var isDrafts = outgoingState == OutgoingStates.Draft;
-                    var own = queued.Count == 0 ? (isDrafts ? "nothing saved" : "nothing queued")
-                        : isDrafts ? $"{queued.Count:N0} saved — double-click to keep writing"
-                        : $"{queued.Count:N0} queued — use File > Send Outbox to deliver";
-                    _status.Text = $"{archived.Display} — {own}; {imported.Count:N0} imported (read-only)";
-                    return;
-                }
                 // The mailbox fetched the same mail the import did, so an imported copy of a message the mailbox
                 // holds of its own is the same message twice. The mailbox's copy is the live one; the import's
                 // stands down, and stays down once that copy has been filed, deleted or emptied away.
@@ -1373,7 +1397,7 @@ internal sealed partial class MainForm : Form
                     !here.Contains((message.Subject, message.Sender, message.Date?.UtcDateTime.ToString("O") ?? ""))
                     && !gone.Contains(MailContract.AdoptedCopyKeyPrefix + message.Id)).ToArray();
                 _rowIdentities = _services.Identities.Load();
-                Show([.. queued, .. live.Concat(imported).OrderByDescending(message => message.Date)]);
+                Show([.. live.Concat(imported).OrderByDescending(message => message.Date)]);
                 _status.Text = live.Count > 0
                     ? $"{archived.Display} — {live.Count:N0} here, {imported.Count:N0} imported"
                     : $"{archived.Display} — {imported.Count:N0} imported (read-only)";
@@ -1583,6 +1607,9 @@ internal sealed partial class MainForm : Form
 
     /// <summary>Hands the list a new set of rows, in the order asked for. Nothing is built here: the list asks
     /// for what it draws.</summary>
+    private string CurrentMessageScope => _selectedAccount?.IsConnected == true ? "connected:" + _selectedAccount.Name
+        : _selectedArchive is { } archive ? "archive:" + archive.Account + ":" + archive.ArchiveFolder
+        : "local:" + _selectedLocalFolder;
     private string? _shownMessageScope;
     private bool _restoringInboxSelection;
 
@@ -1599,9 +1626,7 @@ internal sealed partial class MainForm : Form
 
     private void Show(IReadOnlyList<object> rows, IReadOnlyDictionary<long, MessageMarks>? marks)
     {
-        var scope = _selectedAccount?.IsConnected == true ? "connected:" + _selectedAccount.Name
-            : _selectedArchive is { } archive ? "archive:" + archive.Account + ":" + archive.ArchiveFolder
-            : "local:" + _selectedLocalFolder;
+        var scope = CurrentMessageScope;
         static string? Key(object? row) => row switch
         {
             MessageSummary message => "message:" + message.Id,
@@ -3759,9 +3784,10 @@ internal sealed partial class MainForm : Form
     }
 
     private bool RequireReady() { if (_ready) return true; _status.Text = "Mailkeep is still loading…"; return false; }
-    private string DefaultIdentityLabel()
+    private string DefaultIdentityLabel() => DefaultIdentityLabel(_services.Identities.Load());
+
+    private static string DefaultIdentityLabel(IReadOnlyList<SendingIdentity> identities)
     {
-        var identities = _services.Identities.Load();
         var identity = identities.FirstOrDefault(value => value.IsDefault) ?? identities.FirstOrDefault();
         return identity is null ? "Mailkeep" : string.IsNullOrWhiteSpace(identity.DisplayName) ? identity.Email : identity.DisplayName;
     }

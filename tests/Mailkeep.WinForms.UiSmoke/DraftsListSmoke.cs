@@ -63,7 +63,15 @@ internal static class DraftsListSmoke
                         new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder { DataSource = new AppPaths(root).DatabasePath, Pooling = false }.ToString());
                     connection.Open();
                     using var writer = connection.BeginTransaction(deferred: false);
+                    var filing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                    type.GetField("_filing", flags)!.SetValue(form, filing.Task);
                     tree.SelectedNode = Node(tree, LocalFolderKinds.Drafts);
+                    try
+                    {
+                        var status = (System.Windows.Forms.ToolStripStatusLabel)type.GetField("_status", flags)!.GetValue(form)!;
+                        Pump(() => list.VirtualListSize == 0 && status.Text == "Opening Drafts…", "old Inbox rows retired while folder loading is held");
+                    }
+                    finally { filing.SetResult(); }
                     Pump(() =>
                     {
                         if (list.VirtualListSize != expectedDrafts.Count + 40) return false;
