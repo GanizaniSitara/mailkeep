@@ -607,7 +607,10 @@ public sealed partial class MailDatabase
             command.Parameters.AddWithValue(name, account);
             return name;
         }).ToArray();
-        command.CommandText = "SELECT folder,COUNT(*),SUM(CASE WHEN is_read=0 THEN 1 ELSE 0 END) FROM messages "
+        // The folder-only index groups in order but has to read message rows for account and read state.
+        // The covering index can calculate both counts from just the requested accounts.
+        command.CommandText = "SELECT folder,COUNT(*),SUM(CASE WHEN is_read=0 THEN 1 ELSE 0 END) "
+            + "FROM messages INDEXED BY idx_messages_source_account_folder "
             + "WHERE source=$source AND account IN (" + string.Join(',', accountParameters) + ") GROUP BY folder";
         command.Parameters.AddWithValue("$source", MailContract.LiveSource);
         using var reader = command.ExecuteReader();
