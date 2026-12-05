@@ -22,7 +22,10 @@ per-user runtime registrations and stops with a clear message when absent. It
 does not download a runtime or silently install another product.
 
 Build with `mailkeep-build-msi.py` using fresh self-contained GUI and
-CLI publish directories. The script uses the already-provisioned WiX toolchain,
+CLI publish directories. For public packages, pass `-p:DebugType=None` and
+`-p:DebugSymbols=false` to both Release publishes. Inspect the extracted
+application DLLs for local paths, including debug-directory records.
+The script uses the already-provisioned WiX toolchain,
 excludes symbols, rejects unexpected payload types, emits stable component GUIDs,
 and records every payload SHA256. `mailkeep-msi-inspect.py` independently extracts
 and hashes all MSI files and inspects registration, upgrade and removal tables.
