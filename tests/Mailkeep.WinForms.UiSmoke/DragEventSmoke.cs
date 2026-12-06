@@ -10,6 +10,9 @@ internal static class DragEventSmoke
 {
     public static void Run(string app, string root, MailkeepServices services, bool bulkStorage = false, string? screenshots = null)
     {
+        var sunday = services.Database.CreateLocalFolder("Sunday", null);
+        var receivedIds = services.Database.ListMessages().Where(m => m.Account == "local-fixture").Select(m => m.Id).ToArray();
+        services.Database.MoveMessages(receivedIds, sunday.Key);
         foreach (var folder in new[] { "Inbox", "Projects/Filed" })
             services.Database.Upsert(new MessageInput(MailContract.ArchiveSource, "archive-fixture", folder, folder, null, 0,
                 "Imported " + folder, "archive@example.invalid", "Archive", [], DateTimeOffset.UtcNow.AddDays(-1),
@@ -72,6 +75,37 @@ internal static class DragEventSmoke
             var target = services.Database.ListLocalFolders().Single(folder => folder.Name == "Filed fixture");
             var merged = services.Database.ListLocalFolders().Single(folder => folder.OriginKey == "archive-fixture|Projects/Filed");
             Check(messages.Length == 2, "Expected two received messages.");
+            Select(sunday.Key, 2);
+            using (var blocker = new SqliteConnection($"Data Source={services.Paths.DatabasePath};Pooling=False"))
+            {
+                blocker.Open();
+                using var writer = blocker.BeginTransaction(deferred: false);
+                Drag(messages, LocalFolderKinds.Inbox, true);
+                // Deliver the first destination selection before pumping posted drop callbacks.
+                tree.SelectedNode = tree.Nodes.Find("LocalFolder:" + LocalFolderKinds.Inbox, true).Single();
+                var ticks = 0;
+                using var timer = new Forms.Timer { Interval = 20 };
+                timer.Tick += (_, _) => ticks++;
+                timer.Start();
+                Pump(() => ticks >= 8, "Inbox selection stopped pumping events during a held move.");
+                Check(!((Task)type.GetField("_filing", flags)!.GetValue(form)!).IsCompleted, "Fixture did not hold the filing write.");
+                writer.Rollback();
+            }
+            Pump(() => services.Database.MessageFolders(receivedIds).Count(pair => pair.Value == LocalFolderKinds.Inbox) == 2,
+                "Sunday messages did not reach Inbox in storage.");
+            Pump(() => list.VirtualListSize == 3 && receivedIds.All(id => Enumerable.Range(0, list.VirtualListSize)
+                .Any(i => list.Items[i].Tag is MessageSummary row && row.Id == id)),
+                "Sunday messages reached storage but were missing on the first Inbox visit.");
+            Check(tree.SelectedNode?.Name == "LocalFolder:" + LocalFolderKinds.Inbox &&
+                list.Items[0].Bounds.IntersectsWith(list.ClientRectangle), "First Inbox rows were outside the viewport.");
+            if (screenshots is not null)
+            {
+                Directory.CreateDirectory(screenshots);
+                using var image = new System.Drawing.Bitmap(form.Width, form.Height);
+                form.DrawToBitmap(image, new System.Drawing.Rectangle(System.Drawing.Point.Empty, image.Size));
+                image.Save(Path.Combine(screenshots, "first-inbox-visit.png"));
+            }
+            messages = CurrentMessages();
             Select(LocalFolderKinds.Drafts, 0);
             Select(LocalFolderKinds.Inbox, 3);
             Drag(messages, LocalFolderKinds.Drafts, false);
@@ -80,7 +114,7 @@ internal static class DragEventSmoke
             var connected = services.Database.ListMessages().First(message => message.Account == "alpha-fixture");
             Drag([connected], target.Key, false);
             Drag(messages, target.Key, true);
-            // Filing runs after the drop returns and writes off the window's thread, so the store is waited for.
+            // Filing writes off the window's thread, so wait for the store.
             Pump(() => services.Database.ListMessages().Count(message => message.Account == "local-fixture" && message.Folder == target.Key) == 2,
                 "Drop did not file both messages.");
             AssertSource(LocalFolderKinds.Inbox, 1);
@@ -213,8 +247,9 @@ internal static class DragEventSmoke
             tree.SelectedNode = ImportedNode("Imported work");
             Pump(() => list.VirtualListSize == 2, "Undone archive source did not redraw.");
             sibling = ImportedNode("Filed work");
-            PhysicalDropToFolder(2, sibling);
-            sibling = ImportedNode("Filed work");
+            var restored = services.Database.ListMessages().Where(message => message.Account == "secondary-archive-fixture"
+                && message.Folder == "Imported work").ToArray();
+            DragToNode(restored, sibling, true);
             tree.SelectedNode = sibling;
             Pump(() => list.VirtualListSize == 3, "Repeated sibling archive move did not display all messages.");
             if (bulkStorage && screenshots is not null)
@@ -343,14 +378,16 @@ internal static class DragEventSmoke
             }
 
             void Drag(MessageSummary[] chosen, string key, bool accepted)
+                => DragToNode(chosen, tree.Nodes.Find("LocalFolder:" + key, true).Single(), accepted);
+
+            void DragToNode(MessageSummary[] chosen, Forms.TreeNode node, bool accepted)
             {
-                var node = tree.Nodes.Find("LocalFolder:" + key, true).Single();
                 node.EnsureVisible();
                 var point = tree.PointToScreen(new System.Drawing.Point(node.Bounds.Left + 10, node.Bounds.Top + node.Bounds.Height / 2));
                 var data = new Forms.DataObject(chosen);
                 var args = new Forms.DragEventArgs(data, 1, point.X, point.Y, Forms.DragDropEffects.Move, Forms.DragDropEffects.None);
                 typeof(Forms.Control).GetMethod("OnDragOver", flags)!.Invoke(tree, [args]);
-                Check(args.Effect == (accepted ? Forms.DragDropEffects.Move : Forms.DragDropEffects.None), "Unexpected drop effect for " + key);
+                Check(args.Effect == (accepted ? Forms.DragDropEffects.Move : Forms.DragDropEffects.None), "Unexpected drop effect for " + node.Text);
                 typeof(Forms.Control).GetMethod("OnDragDrop", flags)!.Invoke(tree, [args]);
                 if (!accepted)
                     Check(services.Database.ListMessages().Count(message => message.Account == "local-fixture" && message.Folder == LocalFolderKinds.Inbox) == 2,

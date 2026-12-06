@@ -480,15 +480,15 @@ internal sealed partial class MainForm
             {
                 if (ImportedMessageDestination(messages, destination) is { } imported)
                 {
-                    BeginInvoke(new Action(() => _ = FileImportedMessagesAsync(messages, imported)));
+                    _ = FileImportedMessagesAsync(messages, imported);
                     return;
                 }
-                // Filed once the drag has let go of the mouse: run inside the drop, the work held the drag
-                // itself open, and the window with it.
+                // Retire the source rows and register the pending write before the next folder
+                // selection. Both filing paths do the database work on a worker.
                 if (CanDropMessages(messages, destination) && MessageDestination(destination) is { } key)
                 {
                     var name = destination!.Text.Split("  (")[0];
-                    BeginInvoke(new Action(() => _ = FileMessagesAsync(messages, key, name)));
+                    _ = FileMessagesAsync(messages, key, name);
                 }
             }
             else DropFolder(Dragged(e), destination);
