@@ -4,7 +4,7 @@ using Mailkeep.Core;
 using Mailkeep.Infrastructure;
 using Forms = System.Windows.Forms;
 
-/// <summary>Verify the desktop rejects draft filing and keeps the original editable with its attachments.</summary>
+/// <summary>File a saved draft while a writer holds the store and verify the ordinary message after commit.</summary>
 internal static class DraftDragSmoke
 {
     internal static void Run(string app, string root, MailkeepServices services, string? screenshots, bool physical = false, bool converted = false)
@@ -64,47 +64,89 @@ internal static class DraftDragSmoke
                 Until(() => list.VirtualListSize == 1 && ((IEnumerable<object>)type.GetField("_rows", flags)!.GetValue(main)!)
                     .SingleOrDefault() is OutgoingMessage { Status: OutgoingStates.Draft });
                 list.Items[0].Selected = true;
-                Until(() => !(bool)((Forms.ToolStripItem)type.GetField("_move", flags)!.GetValue(main)!).Enabled);
-                if (physical)
-                {
-                    Console.WriteLine("READY physical draft drag: try dragging the selected row onto My Stuff");
-                    Until(() => Forms.Control.MouseButtons == Forms.MouseButtons.Left);
-                    Until(() => Forms.Control.MouseButtons == Forms.MouseButtons.None);
-                }
-                Drop(folder.Key, false);
-                Drop(LocalFolderKinds.Inbox, false);
+                Until(() => ((Forms.ToolStripItem)type.GetField("_move", flags)!.GetValue(main)!).Enabled);
+                Drop(LocalFolderKinds.Drafts, false);
                 Drop(LocalFolderKinds.Outbox, false);
-                tree.SelectedNode = Node(folder.Key);
-                Until(() => list.VirtualListSize == 0);
-                tree.SelectedNode = Node(LocalFolderKinds.Drafts);
+                var destination = converted ? folder.Key : LocalFolderKinds.Inbox;
+                var edit = (Task)type.GetMethod("EditDraftAsync", flags)!.Invoke(main, [draft])!;
+                Until(() => edit.IsCompleted);
+                edit.GetAwaiter().GetResult();
+                var editor = Forms.Application.OpenForms.Cast<Forms.Form>().Single(form => form.GetType().Name == "ComposeForm");
+                Drop(destination, true);
+                var status = (Forms.ToolStripStatusLabel)type.GetField("_status", flags)!.GetValue(main)!;
+                Until(() => status.Text == "Close the open draft editor before filing.");
+                Check(services.Database.GetOutgoing(draft.Id)?.Status == OutgoingStates.Draft, "Filing consumed an open draft.");
+                // Close the unmodified fixture editor without saving a new revision.
+                editor.DialogResult = Forms.DialogResult.OK;
+                editor.Close();
+                Until(() => editor.IsDisposed);
                 Until(() => list.VirtualListSize == 1);
                 list.Items[0].Selected = true;
+                var node = Node(destination);
+                using (var db = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={services.Paths.DatabasePath};Pooling=False"))
+                {
+                    db.Open();
+                    using var writer = db.BeginTransaction();
+                    if (physical)
+                    {
+                        Check(Mailkeep.WinForms.UiSmokeAccess.IsInsidersFixture(app), "Physical drag requires the disposable VM.");
+                        var area = Forms.Screen.PrimaryScreen!.WorkingArea;
+                        var width = Math.Min(1000, area.Width);
+                        main.Bounds = new System.Drawing.Rectangle(area.Right - width, area.Top, width, Math.Min(800, area.Height));
+                        tree.TopNode = tree.Nodes[0];
+                        node.EnsureVisible();
+                        Forms.Application.DoEvents();
+                        var start = list.PointToScreen(new System.Drawing.Point(25, list.Items[0].Bounds.Top + list.Items[0].Bounds.Height / 2));
+                        var end = tree.PointToScreen(new System.Drawing.Point(node.Bounds.Left + 10, node.Bounds.Top + node.Bounds.Height / 2));
+                        var gesture = DragEventSmoke.DragBetween(main, start, end);
+                        Until(() => gesture.IsCompleted);
+                        gesture.GetAwaiter().GetResult();
+                    }
+                    else Drop(destination, true);
+                    var filing = (Task)type.GetField("_filing", flags)!.GetValue(main)!;
+                    Check(!filing.IsCompleted, "Drop did not start filing against the held writer.");
+                    var opening = (Task)type.GetMethod("EditDraftAsync", flags)!.Invoke(main, [draft])!;
+                    Check(opening.IsCompletedSuccessfully && !Forms.Application.OpenForms.Cast<Forms.Form>().Any(f => f.GetType().Name == "ComposeForm"),
+                        "Opened a stale editor while the draft was being filed.");
+                    var ticks = 0;
+                    using var timer = new Forms.Timer { Interval = 30 };
+                    timer.Tick += (_, _) => ticks++;
+                    timer.Start();
+                    Until(() => ticks >= 4);
+                    Check(list.VirtualListSize == 1 && !filing.IsCompleted, "Draft disappeared before the write committed.");
+                    writer.Rollback();
+                }
+                Until(() => list.VirtualListSize == 0);
+                tree.SelectedNode = Node(destination);
+                Until(() => ((IEnumerable<object>)type.GetField("_rows", flags)!.GetValue(main)!)
+                    .OfType<MessageSummary>().Any(message => message.Subject == draft.Subject && message.IsLocalStoredCopy));
+                var row = services.Database.ListMessages().Single(message => message.Subject == draft.Subject);
+                var content = services.Database.GetMessage(row.Id)!;
+                Check(content.BodyText.TrimEnd() == draft.BodyText && content.BodyHtml?.TrimEnd() == draft.BodyHtml,
+                    "Filed message lost its saved text or HTML.");
+                var index = Enumerable.Range(0, list.VirtualListSize).Single(i => list.Items[i].Tag is MessageSummary m && m.Id == row.Id);
+                list.Items[index].Selected = true;
                 Until(() => ((Forms.Label)type.GetField("_subject", flags)!.GetValue(main)!).Text == draft.Subject);
+                Check(row.Folder == destination && row.AttachmentCount == 1 && services.Database.GetOutgoing(draft.Id) is null
+                    && services.Database.ClaimNextOutgoing() is null, "Filed message, draft or queue state incorrect.");
+                find?.Close();
+                main.BringToFront();
+                main.Refresh();
+                Forms.Application.DoEvents();
                 if (screenshots is not null)
                 {
                     Directory.CreateDirectory(screenshots);
                     using var bitmap = new System.Drawing.Bitmap(main.Width, main.Height);
                     using (var graphics = System.Drawing.Graphics.FromImage(bitmap)) graphics.CopyFromScreen(main.Location, System.Drawing.Point.Empty, bitmap.Size);
-                    bitmap.Save(Path.Combine(screenshots, "draft-in-drafts.png"));
+                    bitmap.Save(Path.Combine(screenshots, converted ? "filed-draft-folder.png" : "filed-draft-inbox.png"));
                 }
-                _ = (Task)type.GetMethod("OpenSelectedMessageAsync", flags)!.Invoke(main, null)!;
-                Until(() => Forms.Application.OpenForms.Cast<Forms.Form>().Any(form => form.GetType().Name == "ComposeForm"));
-                var compose = Forms.Application.OpenForms.Cast<Forms.Form>().Single(form => form.GetType().Name == "ComposeForm");
-                var subject = (Forms.TextBox)compose.GetType().GetField("_subject", flags)!.GetValue(compose)!;
-                var attachments = (Forms.ListView)compose.GetType().GetField("_attachments", flags)!.GetValue(compose)!;
-                Check(subject.Text == draft.Subject && !subject.ReadOnly && attachments.Items.Count == 1, "draft lost editability or attachment");
-                compose.Dispose();
-                Check(services.Database.DraftFolder(draft.Id) == LocalFolderKinds.Drafts, "draft left Drafts");
-                Check(services.Database.GetOutgoing(draft.Id)!.Status == OutgoingStates.Draft
-                    && services.Database.ClaimNextOutgoing() is null, "dragging queued or sent draft mail");
-                find?.Close();
-                Console.WriteLine("PASS draft-drag Drafts-only editable=yes attachment=retained Outbox=refused sends=0 physical=" + physical + " converted=" + converted);
+                Console.WriteLine("PASS draft filing, responsive while held, attachment retained, Outbox empty, physical=" + physical + " converted=" + converted);
 
                 void Drop(string key, bool accepted)
                 {
                     var node = Node(key); node.EnsureVisible();
                     var point = tree.PointToScreen(new System.Drawing.Point(node.Bounds.Left + 8, node.Bounds.Top + node.Bounds.Height / 2));
-                    var data = new Forms.DataObject(); data.SetData(typeof(OutgoingMessage[]), new[] { services.Database.GetOutgoing(draft.Id)! });
+                    var data = new Forms.DataObject(); data.SetData(typeof(OutgoingMessage[]), new[] { draft });
                     var args = new Forms.DragEventArgs(data, 1, point.X, point.Y, Forms.DragDropEffects.Move, Forms.DragDropEffects.None);
                     typeof(Forms.Control).GetMethod("OnDragOver", flags)!.Invoke(tree, [args]);
                     Check(args.Effect == (accepted ? Forms.DragDropEffects.Move : Forms.DragDropEffects.None), "unexpected draft drop effect for " + key);

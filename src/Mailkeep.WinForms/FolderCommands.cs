@@ -437,6 +437,11 @@ internal sealed partial class MainForm
         _localTree.AllowDrop = true;
         _messages.ItemDrag += (_, _) =>
         {
+            if (SelectedDrafts() is { Length: > 0 } drafts)
+            {
+                _messages.DoDragDrop(drafts, DragDropEffects.Move);
+                return;
+            }
             var selected = Selected();
             if (selected.Length == _messages.SelectedIndices.Count && CanFileLocally(selected)) _messages.DoDragDrop(selected, DragDropEffects.Move);
         };
@@ -453,19 +458,25 @@ internal sealed partial class MainForm
             // mouse mid-drag was loading a folder of mail — a drag across the tree fired dozens of those and
             // the drag stalled behind them, which is why dropping appeared not to work at all.
             var messages = DraggedMessages(e);
-            SetDropTarget(messages is not null
-                ? CanDropMessages(messages, node) ? node : null
-                : CanDrop(Dragged(e), node) ? node : null);
+            var allowed = DraggedDrafts(e) is not null ? MessageDestination(node) is not null
+                : messages is not null ? CanDropMessages(messages, node) : CanDrop(Dragged(e), node);
+            SetDropTarget(allowed ? node : null);
             e.Effect = _dropTarget is null ? DragDropEffects.None : DragDropEffects.Move;
         };
-        _localTree.DragEnter += (_, e) => e.Effect = DraggedMessages(e) is not null || Dragged(e) is not null ? DragDropEffects.Move : DragDropEffects.None;
+        _localTree.DragEnter += (_, e) => e.Effect = DraggedDrafts(e) is not null || DraggedMessages(e) is not null || Dragged(e) is not null
+            ? DragDropEffects.Move : DragDropEffects.None;
         _localTree.DragLeave += (_, _) => { SetDropTarget(null); _dragHoverNode = null; };
         _localTree.DragDrop += (_, e) =>
         {
             var target = _dropTarget;
             SetDropTarget(null);
             var destination = target ?? NodeUnder(e);
-            if (DraggedMessages(e) is { } messages)
+            if (DraggedDrafts(e) is { } drafts)
+            {
+                if (MessageDestination(destination) is { } key)
+                    BeginInvoke(new Action(() => _ = FileDraftsAsync(drafts, key, destination!.Text.Split("  (")[0])));
+            }
+            else if (DraggedMessages(e) is { } messages)
             {
                 if (ImportedMessageDestination(messages, destination) is { } imported)
                 {
@@ -486,6 +497,10 @@ internal sealed partial class MainForm
 
     private static MessageSummary[]? DraggedMessages(DragEventArgs e)
         => e.Data?.GetData(typeof(MessageSummary[])) as MessageSummary[];
+
+    private static OutgoingMessage[]? DraggedDrafts(DragEventArgs e)
+        => e.Data?.GetData(typeof(OutgoingMessage[])) is OutgoingMessage[] { Length: > 0 } drafts
+            && drafts.All(draft => draft.Status == OutgoingStates.Draft) ? drafts : null;
 
     private static string? MessageDestination(TreeNode? node) => node?.Tag switch
     {

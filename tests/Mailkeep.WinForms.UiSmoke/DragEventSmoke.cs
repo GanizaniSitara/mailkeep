@@ -281,29 +281,12 @@ internal static class DragEventSmoke
             list.EnsureVisible(0);
             var fromPoint = list.PointToScreen(new System.Drawing.Point(25, list.Items[0].Bounds.Top + list.Items[0].Bounds.Height / 2));
             var toPoint = tree.PointToScreen(new System.Drawing.Point(inboxNode.Bounds.Left + 10, inboxNode.Bounds.Top + inboxNode.Bounds.Height / 2));
-            Check(GetAncestor(WindowFromPoint(fromPoint), 2) == form.Handle && GetAncestor(WindowFromPoint(toPoint), 2) == form.Handle,
-                "Physical drag fixture endpoints are obscured by another guest window.");
+
             Console.WriteLine($"PHYSICAL DRAG from={fromPoint} to={toPoint} dpi={form.DeviceDpi} form={form.Handle} foreground={GetForegroundWindow()} selected={list.SelectedIndices.Count}");
             Capture("bulk-drag-before");
             // Guest-only physical input exercises ItemDrag and the OLE data boundary,
             // which invoking OnDragDrop with an in-process DataObject cannot cover.
-            var gesture = Task.Run(() =>
-            {
-                SetCursorPos(fromPoint.X, fromPoint.Y); Thread.Sleep(100);
-                mouse_event(0x0002, 0, 0, 0, UIntPtr.Zero);
-                try
-                {
-                    Thread.Sleep(100);
-                    for (var step = 1; step <= 20; step++)
-                    {
-                        SetCursorPos(fromPoint.X + (toPoint.X - fromPoint.X) * step / 20,
-                            fromPoint.Y + (toPoint.Y - fromPoint.Y) * step / 20);
-                        Thread.Sleep(40);
-                    }
-                    Thread.Sleep(200);
-                }
-                finally { mouse_event(0x0004, 0, 0, 0, UIntPtr.Zero); }
-            });
+            var gesture = DragBetween(form, fromPoint, toPoint);
             Pump(() => gesture.IsCompleted, "Physical drag did not finish.");
             gesture.GetAwaiter().GetResult();
             try { Pump(() => list.VirtualListSize == 0, "Select All physical drag to Inbox was rejected."); }
@@ -374,6 +357,30 @@ internal static class DragEventSmoke
                         "A refused drop changed the source messages.");
             }
         }
+    }
+
+    internal static Task DragBetween(Forms.Form form, System.Drawing.Point fromPoint, System.Drawing.Point toPoint)
+    {
+        Check(GetAncestor(WindowFromPoint(fromPoint), 2) == form.Handle && GetAncestor(WindowFromPoint(toPoint), 2) == form.Handle,
+            "Physical drag fixture endpoints are obscured by another guest window.");
+        return Task.Run(() =>
+        {
+            SetCursorPos(fromPoint.X, fromPoint.Y);
+            Thread.Sleep(100);
+            mouse_event(0x0002, 0, 0, 0, UIntPtr.Zero);
+            try
+            {
+                Thread.Sleep(100);
+                for (var step = 1; step <= 20; step++)
+                {
+                    SetCursorPos(fromPoint.X + (toPoint.X - fromPoint.X) * step / 20,
+                        fromPoint.Y + (toPoint.Y - fromPoint.Y) * step / 20);
+                    Thread.Sleep(40);
+                }
+                Thread.Sleep(200);
+            }
+            finally { mouse_event(0x0004, 0, 0, 0, UIntPtr.Zero); }
+        });
     }
 
     private static void Check(bool condition, string message)

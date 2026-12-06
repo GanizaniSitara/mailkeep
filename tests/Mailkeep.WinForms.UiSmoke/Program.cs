@@ -636,7 +636,9 @@ try
     }
     if (scenario is "draft-drag" or "draft-drag-converted")
     {
-        DraftDragSmoke.Run(app, root, services, Option(args, "--screenshots"), args.Contains("--physical-drag"), scenario == "draft-drag-converted");
+        DraftDragSmoke.Run(app, root, services, Option(args, "--screenshots"),
+            args.Contains("--physical-drag") || scenario == "draft-drag" && Mailkeep.WinForms.UiSmokeAccess.IsInsidersFixture(app),
+            scenario == "draft-drag-converted");
         return 0;
     }
     if (scenario == "image-permission-bar")

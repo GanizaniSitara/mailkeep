@@ -16,6 +16,64 @@ public sealed class DraftFilingTests : IDisposable
     }
 
     [Fact]
+    public void FilingSavesAnOrdinaryMessageWithRecipientsBodiesAndSnapshottedAttachments()
+    {
+        var attachment = Path.Combine(_root, "note.txt");
+        File.WriteAllText(attachment, "attachment bytes");
+        var draft = _services.Send.SaveDraft("fixture", ["to@example.invalid"], "Subject", "plain text",
+            ["cc@example.invalid"], ["bcc@example.invalid"], attachmentPaths: [attachment], bodyHtml: "<p>formatted</p>");
+        File.Delete(attachment);
+        Assert.Equal(1, _services.Send.FileDrafts([draft.Id], LocalFolderKinds.Inbox));
+        Assert.Throws<InvalidOperationException>(() => _services.Send.FileDrafts([draft.Id], LocalFolderKinds.Inbox));
+        var row = Assert.Single(_services.Database.ListMessages());
+        Assert.True(row.IsLocalStoredCopy);
+        Assert.Equal(LocalFolderKinds.Inbox, row.Folder);
+        using var mime = MimeKit.MimeMessage.Load(_services.Database.GetMessage(row.Id)!.RawPath!);
+        Assert.Equal("Subject", mime.Subject);
+        Assert.Equal("sender@example.invalid", mime.From.Mailboxes.Single().Address);
+        Assert.Equal("to@example.invalid", mime.To.Mailboxes.Single().Address);
+        Assert.Equal("cc@example.invalid", mime.Cc.Mailboxes.Single().Address);
+        Assert.Equal("bcc@example.invalid", mime.Bcc.Mailboxes.Single().Address);
+        Assert.Equal("plain text", mime.TextBody!.TrimEnd());
+        Assert.Equal("<p>formatted</p>", mime.HtmlBody!.TrimEnd());
+        var part = Assert.IsAssignableFrom<MimeKit.MimePart>(Assert.Single(mime.Attachments));
+        Assert.Equal("note.txt", part.FileName);
+        using var bytes = new MemoryStream();
+        part.Content!.DecodeTo(bytes);
+        Assert.Equal("attachment bytes", System.Text.Encoding.UTF8.GetString(bytes.ToArray()));
+        Assert.Null(_services.Database.GetOutgoing(draft.Id));
+        Assert.Empty(_services.Database.ListOutbox(10));
+    }
+
+    [Fact]
+    public void APersonalNoteCanBeFiledWithoutRecipientsOrAReadySender()
+    {
+        var draft = _services.Send.SaveDraft("fixture", [], "Personal note", "Remember this");
+        _services.Identities.Update("fixture", identity => identity with { Status = SendingIdentityStates.NeedsAuthorization });
+        Assert.Equal(1, _services.Send.FileDrafts([draft.Id], LocalFolderKinds.Inbox));
+        var filed = Assert.Single(_services.Database.ListMessages());
+        using var mime = MimeKit.MimeMessage.Load(_services.Database.GetMessage(filed.Id)!.RawPath!);
+        Assert.Empty(mime.To);
+        Assert.Equal("Remember this", mime.TextBody!.TrimEnd());
+        Assert.Empty(_services.Database.ListOutbox(10));
+    }
+
+    [Fact]
+    public async Task FilingRollsBackTheWholeSelectionAndKeepsQueuedMailIntact()
+    {
+        var draft = Save();
+        var queued = Save();
+        await _services.Send.QueueAsync(queued.Id);
+        Assert.Throws<InvalidOperationException>(() => _services.Send.FileDrafts([draft.Id, queued.Id], LocalFolderKinds.Inbox));
+        Assert.Throws<InvalidOperationException>(() => _services.Send.FileDrafts([draft.Id], LocalFolderKinds.Outbox));
+        Assert.Throws<InvalidOperationException>(() => _services.Send.FileDrafts([draft.Id], LocalFolderKinds.Drafts));
+        Assert.Throws<KeyNotFoundException>(() => _services.Send.FileDrafts([draft.Id], "missing folder"));
+        Assert.Empty(_services.Database.ListMessages());
+        Assert.Equal(draft.Id, Assert.Single(_services.Database.ListDraftsInFolder(LocalFolderKinds.Drafts)).Id);
+        Assert.Equal(OutgoingStates.Outbox, _services.Database.GetOutgoing(queued.Id)!.Status);
+    }
+
+    [Fact]
     public void UpgradeReturnsLegacyDraftToDraftsAndPreservesExactContents()
     {
         var attachment = Path.Combine(_root, "retained.txt");

@@ -147,6 +147,9 @@ public sealed class MailSendService
 
     public bool DiscardDraft(string id) => _database.DeleteDraft(id);
 
+    public int FileDrafts(IReadOnlyList<string> ids, string folder)
+        => _database.FileDrafts(ids, folder, draft => BuildMime(draft, RequireIdentity(draft.SendingIdentityId)));
+
     public OutgoingMessage ReturnToDraft(string id) => _database.ReturnOutgoingToDraft(id);
 
     /// <summary>

@@ -2006,6 +2006,13 @@ internal sealed partial class MainForm : Form
 
     private object? At(int index) => index >= 0 && index < _rows.Count ? _rows[index] : null;
 
+    private OutgoingMessage[] SelectedDrafts()
+    {
+        if (_messages.SelectedIndices.Count == 0 || At(_messages.SelectedIndices[0]) is not OutgoingMessage) return [];
+        var drafts = _messages.SelectedIndices.Cast<int>().Select(At).OfType<OutgoingMessage>().ToArray();
+        return drafts.Length == _messages.SelectedIndices.Count && drafts.All(draft => draft.Status == OutgoingStates.Draft) ? drafts : [];
+    }
+
     /// <summary>Every message highlighted, which is what Delete and Move act on. Drafts and queued mail are
     /// not messages of the store and are left out.</summary>
     private MessageSummary[] Selected()
@@ -2161,7 +2168,8 @@ internal sealed partial class MainForm : Form
             _subject.Text = $"{selected:N0} messages selected";
             var deletable = several.Any(message => message.Source != MailContract.ArchiveSource);
             if (_delete is not null) _delete.Enabled = deletable;
-            if (_move is not null) _move.Enabled = several.Length == selected && (CanFileLocally(several) || several.All(IsConnectedMessage));
+            if (_move is not null) _move.Enabled = SelectedDrafts().Length > 0
+                || several.Length == selected && (CanFileLocally(several) || several.All(IsConnectedMessage));
             _status.Text = $"{selected:N0} messages selected";
             return;
         }
@@ -2362,7 +2370,7 @@ internal sealed partial class MainForm : Form
             index => _services.Database.ExtractOutgoingAttachment(message.Id, index));
         _openHtml.Enabled = false;
         if (_print is not null) _print.Enabled = true;
-        if (_move is not null) _move.Enabled = false;
+        if (_move is not null) _move.Enabled = message.Status == OutgoingStates.Draft;
         UpdateComposeState();
     }
 
@@ -3190,9 +3198,13 @@ internal sealed partial class MainForm : Form
         }
     }
 
+    // Filing and opening both outlive the click that starts them. Reserve the draft until the
+    // write finishes or the compose window takes ownership of its editable contents.
+    private readonly HashSet<string> _busyDrafts = new(StringComparer.Ordinal);
+
     private async Task EditDraftAsync(OutgoingMessage draft)
     {
-        if (draft.Status != OutgoingStates.Draft) return;
+        if (draft.Status != OutgoingStates.Draft || !_busyDrafts.Add(draft.Id)) return;
         try
         {
             var attachments = await Task.Run(() => _services.Database.GetOutgoingAttachments(draft.Id)
@@ -3201,6 +3213,7 @@ internal sealed partial class MainForm : Form
             await ComposeAsync(ComposeForm.Edit(draft) with { AttachmentPaths = attachments });
         }
         catch (Exception error) { ShowError("Could not open draft", error); }
+        finally { _busyDrafts.Remove(draft.Id); }
     }
 
     /// <summary>Delivery happens only on the reader's own Send/Receive or Send Outbox; nothing here runs on a timer or on startup.</summary>
@@ -3320,8 +3333,58 @@ internal sealed partial class MainForm : Form
     /// still owns where those messages live, and moving one here would only be undone by the next sync.</summary>
     private void MoveMessage()
     {
+        if (SelectedDrafts() is { Length: > 0 } drafts)
+        {
+            _ = ChooseDraftDestinationAsync(drafts);
+            return;
+        }
         var messages = Selected();
         if (messages.Length == _messages.SelectedIndices.Count) MoveMessages(messages);
+    }
+
+    private async Task ChooseDraftDestinationAsync(OutgoingMessage[] drafts)
+    {
+        try
+        {
+            var all = await Task.Run(_services.Database.ListLocalFolders);
+            if (IsDisposed || Disposing) return;
+            var choices = all.Where(folder => folder.Kind is not (LocalFolderKinds.Drafts or LocalFolderKinds.Outbox)).ToArray();
+            using var chooser = new FolderChoiceForm(choices, all);
+            if (chooser.ShowDialog(this) == DialogResult.OK && chooser.Chosen is { } target)
+                await FileDraftsAsync(drafts, target.Key, target.Name);
+        }
+        catch (Exception error) { if (!IsDisposed && !Disposing) ShowError("Could not choose a folder", error); }
+    }
+
+    private async Task FileDraftsAsync(OutgoingMessage[] drafts, string folder, string name)
+    {
+        var ids = drafts.Select(draft => draft.Id).ToArray();
+        if (ids.Any(_busyDrafts.Contains)) return;
+        if (_composes.Any(editor => editor.DraftId is { } id && ids.Contains(id)))
+        {
+            _status.Text = "Close the open draft editor before filing.";
+            return;
+        }
+        _busyDrafts.UnionWith(ids);
+        _status.Text = $"Filing in {name}…";
+        var writing = Task.Run(() => _services.Send.FileDrafts(ids, folder));
+        TrackFiling(writing);
+        try
+        {
+            var count = await writing;
+            if (IsDisposed || Disposing) return;
+            await LoadMessagesAsync();
+            if (IsDisposed || Disposing) return;
+            _status.Text = $"{count:N0} filed in {name}";
+            await RefreshReadStatesAsync([]);
+        }
+        catch (Exception error)
+        {
+            if (IsDisposed || Disposing) return;
+            ShowError("Could not file the selected drafts", error);
+            await LoadMessagesAsync();
+        }
+        finally { _busyDrafts.ExceptWith(ids); }
     }
 
     private void MoveMessages(MessageSummary[] chosen)

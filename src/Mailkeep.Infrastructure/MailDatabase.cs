@@ -390,21 +390,27 @@ public sealed partial class MailDatabase
         var bytes = copy.ToArray();
         return _blobs.WithReferences(() =>
         {
+            var input = StoreMimeInput(source, account, folder, sourceKey, serverUid, uidValidity, message, bytes, isRead);
+            var result = Upsert(input, reconcileLocalImap, checkpointMailbox, popUidl);
+            if (result == 0) QueueBlobCleanup(input.RawPath!);
+            return result;
+        });
+    }
+
+    private MessageInput StoreMimeInput(string source, string account, string folder, string sourceKey, long? serverUid,
+        uint uidValidity, MimeMessage message, byte[] bytes, bool isRead)
+    {
         var rawPath = _blobs.Put(bytes);
         var recipients = message.To.Mailboxes.Concat(message.Cc.Mailboxes)
             .Select(a => a.Address).Where(a => !string.IsNullOrWhiteSpace(a)).Distinct().ToArray();
         var sender = message.From.Mailboxes.FirstOrDefault();
-        var input = new MessageInput(
+        return new MessageInput(
             source, account, folder, sourceKey, serverUid, uidValidity,
             message.Subject ?? "", sender?.Address ?? "", sender?.Name ?? "", recipients,
             message.Date == DateTimeOffset.MinValue ? null : message.Date.ToUniversalTime(),
             bytes.LongLength, isRead, message.Attachments.Count(),
             Truncate(string.IsNullOrWhiteSpace(message.TextBody) ? MailText.FromHtml(message.HtmlBody) : message.TextBody, 1_000_000),
             TruncateNullable(message.HtmlBody, 2_000_000), rawPath);
-        var result = Upsert(input, reconcileLocalImap, checkpointMailbox, popUidl);
-        if (result == 0) QueueBlobCleanup(rawPath);
-        return result;
-        });
     }
 
     public long Upsert(MessageInput input) => Upsert(input, reconcileLocalImap: false);
@@ -475,6 +481,15 @@ public sealed partial class MailDatabase
                 return 0;
             }
         }
+        var id = WriteMessage(connection, transaction, input);
+        Checkpoint();
+        transaction.Commit();
+        FolderStorage.Flush();
+        return id;
+    }
+
+    private static long WriteMessage(SqliteConnection connection, SqliteTransaction transaction, MessageInput input)
+    {
         using var command = connection.CreateCommand();
         command.Transaction = transaction;
         command.CommandText = """
@@ -517,9 +532,6 @@ public sealed partial class MailDatabase
         insertFts.Parameters.AddWithValue("$recipients", string.Join(' ', input.Recipients));
         insertFts.Parameters.AddWithValue("$body_text", input.BodyText);
         insertFts.ExecuteNonQuery();
-        Checkpoint();
-        transaction.Commit();
-        FolderStorage.Flush();
         return id;
     }
 
@@ -1894,6 +1906,45 @@ public sealed partial class MailDatabase
     {
         using var connection = Open(flushFolders: false);
         using var transaction = connection.BeginTransaction();
+        if (!RemoveDraft(connection, transaction, id)) return false;
+        transaction.Commit();
+        return true;
+    }
+
+    internal int FileDrafts(IReadOnlyList<string> ids, string folder, Func<OutgoingMessage, MimeMessage> buildMime)
+        => _blobs.WithReferences(() =>
+        {
+            using var connection = Open();
+            using var transaction = connection.BeginTransaction();
+            RequireFilingDestination(connection, transaction, folder);
+            var count = 0;
+            using var query = connection.CreateCommand();
+            query.Transaction = transaction;
+            query.CommandText = "SELECT " + OutgoingColumns + " FROM outgoing_messages WHERE id=$id AND status='draft'";
+            var draftId = query.Parameters.Add("$id", SqliteType.Text);
+            foreach (var id in ids.Distinct(StringComparer.Ordinal))
+            {
+                draftId.Value = id;
+                OutgoingMessage draft;
+                using (var reader = query.ExecuteReader())
+                    draft = reader.Read() ? ReadOutgoing(reader) : throw new InvalidOperationException("The selection contains a message that is no longer a draft.");
+                using var mime = buildMime(draft);
+                mime.Date = draft.UpdatedAt;
+                using var raw = new MemoryStream();
+                mime.WriteTo(raw);
+                var input = StoreMimeInput(MailContract.LiveSource, MailContract.LocalCopyAccount, folder,
+                    "copy:" + Guid.NewGuid().ToString("N"), null, 0, mime, raw.ToArray(), false);
+                WriteMessage(connection, transaction, input);
+                RemoveDraft(connection, transaction, id);
+                count++;
+            }
+            transaction.Commit();
+            FolderStorage.Flush();
+            return count;
+        });
+
+    private static bool RemoveDraft(SqliteConnection connection, SqliteTransaction transaction, string id)
+    {
         using var command = connection.CreateCommand();
         command.Transaction = transaction;
         command.CommandText = "DELETE FROM outgoing_messages WHERE id=$id AND status='draft'";
@@ -1910,7 +1961,6 @@ public sealed partial class MailDatabase
         origin.CommandText = "DELETE FROM outgoing_origins WHERE outgoing_id=$id";
         origin.Parameters.AddWithValue("$id", id);
         origin.ExecuteNonQuery();
-        transaction.Commit();
         return true;
     }
 
