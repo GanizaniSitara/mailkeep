@@ -277,8 +277,17 @@ internal static class DragEventSmoke
                 { expected = expectedSecondary, projection = Snapshot(services.Paths.DatabasePath), portable = files.Select(Snapshot).ToArray() }));
             }
             PhysicalDropToFolder(3);
-            Pump(() => secondaryIds.All(id => services.Database.GetMessage(id)!.Summary.Folder == LocalFolderKinds.Inbox),
-                "Secondary imported drag did not preserve the message references in Inbox.");
+            tree.SelectedNode = tree.Nodes.Find("LocalFolder:" + LocalFolderKinds.Inbox, true).Single();
+            var outward = (Task)type.GetField("_filing", flags)!.GetValue(form)!;
+            Pump(() => outward.IsCompleted, "Secondary imported drop did not finish.");
+            outward.GetAwaiter().GetResult();
+            // Converted stores move the occurrence itself. Older stores keep the archive
+            // original and link a new local copy to its ID.
+            var inboxIds = bulkStorage ? secondaryIds : services.Database.AdoptedCopies(secondaryIds).Values.Select(copy => copy.Id).ToArray();
+            Check(services.Database.MessageFolders(inboxIds).Count(pair => pair.Value == LocalFolderKinds.Inbox) == 3,
+                "Secondary imported drop did not file all three messages in Inbox.");
+            Pump(() => inboxIds.All(id => Enumerable.Range(0, list.VirtualListSize)
+                .Any(i => list.Items[i].Tag is MessageSummary row && row.Id == id)), "Imported messages missing on first Inbox visit.");
             form.Close();
             for (var pass = 0; pass < 20; pass++) { Forms.Application.DoEvents(); Thread.Sleep(10); }
             Console.WriteLine("PASS drag-events source-selection=retained source-list=refreshed drafts-outbox=same-folder=rejected connected=rejected select-all-physical-to-inbox=200 mixed-imported-adopted-received=19 delete-then-up=previous-row archive-sibling=2 undo=2 outward=3");
