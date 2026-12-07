@@ -12,9 +12,13 @@ internal static class ShortcutSmoke
 {
     private const BindingFlags Flags = BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public;
 
-    public static void Run(string app, string root, MailkeepServices services, bool composeOnly = false, string? screenshots = null,
-        bool sendOnly = false, bool recoverSend = false)
+    public static void Run(string app, string root, MailkeepServices services, string scenario, string? screenshots)
     {
+        var composeOnly = scenario == "compose-input";
+        var sendOnly = scenario == "compose-send";
+        var recoverSend = scenario == "send-recovery";
+        var draftSend = scenario is "draft-send" or "draft-send-rejected";
+        var reject = scenario == "draft-send-rejected";
         using var smtp = new TcpListener(IPAddress.Loopback, 0);
         smtp.Start();
         var received = 0;
@@ -37,13 +41,13 @@ internal static class ShortcutSmoke
                     var data = new List<string>();
                     while (await reader.ReadLineAsync() is { } part && part != ".") data.Add(part);
                     Check(data.Any(part => part.Contains("shortcut immediate")), "SMTP received the wrong fixture");
-                    if (sendOnly)
+                    if (sendOnly || draftSend)
                     {
                         awaitingAcceptance.SetResult();
                         await acceptDelivery.Task.WaitAsync(TimeSpan.FromSeconds(20));
                     }
                     Interlocked.Increment(ref received);
-                    await writer.WriteLineAsync("250 accepted");
+                    await writer.WriteLineAsync(reject ? "550 rejected by fixture" : "250 accepted");
                 }
                 else if (line == "QUIT") { await writer.WriteLineAsync("221 bye"); break; }
                 else await writer.WriteLineAsync("250 ok");
@@ -58,6 +62,13 @@ internal static class ShortcutSmoke
         services.Accounts.Save(services.Accounts.Load().Where(account => account.Name == "local-fixture").ToArray());
         services.Database.SetSetting("sync.auto", "off");
         services.Database.CreateLocalFolder("Filed fixture", null);
+        OutgoingMessage? toSend = null, survivor = null;
+        if (draftSend)
+        {
+            services.Database.SetSetting("send.immediately", "true");
+            if (!reject) survivor = services.Send.SaveDraft(identity.Id, [], "Remaining draft", "Keep this body");
+            toSend = services.Send.SaveDraft(identity.Id, ["recipient@example.invalid"], "shortcut immediate saved draft", "Body being sent");
+        }
         OutgoingMessage? receipt = null;
         if (recoverSend)
         {
@@ -97,6 +108,7 @@ internal static class ShortcutSmoke
         if (composeOnly) { Console.WriteLine("PASS compose-input typing,paste,tools plain,html no-delivery"); return; }
         Check(server.Wait(TimeSpan.FromSeconds(5)), "SMTP did not finish");
         Check(received == 1, "Alt+S duplicated delivery");
+        if (draftSend) { Console.WriteLine($"PASS {scenario} list and preview updated before SMTP reply, persisted outcome verified"); return; }
         if (recoverSend)
         {
             Check(!smtp.Pending(), "recovery opened another SMTP connection");
@@ -158,6 +170,58 @@ internal static class ShortcutSmoke
             }
             var list = (Forms.ListView)Get(main, "_messages")!;
             Wait(() => list.VirtualListSize > 0, "fixture list not loaded");
+            if (toSend is not null)
+            {
+                var tree = (Forms.TreeView)Get(main, "_localTree")!;
+                tree.SelectedNode = tree.Nodes.Find("LocalFolder:" + LocalFolderKinds.Drafts, true).Single();
+                List<object> Rows() => ((IEnumerable<object>)Get(main, "_rows")!).ToList();
+                Wait(() => Rows().OfType<OutgoingMessage>().Any(d => d.Id == toSend.Id), "saved draft not listed");
+                list.SelectedIndices.Clear();
+                list.SelectedIndices.Add(Rows().FindIndex(row => row is OutgoingMessage draft && draft.Id == toSend.Id));
+                var body = (Forms.RichTextBox)Get(main, "_body")!;
+                Wait(() => body.Visible && body.Text == toSend.BodyText, "saved draft not previewed");
+                var open = (Task)mainType.GetMethod("OpenSelectedMessageAsync", Flags)!.Invoke(main, null)!;
+                Wait(() => open.IsCompleted, "draft did not open");
+                open.GetAwaiter().GetResult();
+                var editor = Forms.Application.OpenForms.Cast<Forms.Form>().Single(form => form.GetType() == composeType);
+                Wait(() => (bool)Get(Get(editor, "_editor")!, "_ready")!, "send editor not ready");
+                var finish = (Task)composeType.GetMethod("FinishAsync", Flags)!.Invoke(editor, [true])!;
+                Wait(() => editor.IsDisposed && awaitingAcceptance.Task.IsCompleted, "saved draft did not reach held SMTP");
+                finish.GetAwaiter().GetResult();
+                Check(services.Database.GetOutgoing(toSend.Id)!.Status == OutgoingStates.Sending, "missing durable send claim");
+                bool ListUpdated() => list.VirtualListSize == (survivor is null ? 0 : 1)
+                    && Rows().OfType<OutgoingMessage>().All(d => d.Id == survivor?.Id);
+                bool PreviewUpdated() => body.Visible && body.Text == (survivor?.BodyText ?? "")
+                    && ((OutgoingMessage?)Get(main, "_currentOutgoing"))?.Id == survivor?.Id;
+                var clock = Stopwatch.StartNew();
+                while ((!ListUpdated() || !PreviewUpdated()) && clock.Elapsed < TimeSpan.FromSeconds(3)) Pump(10);
+                var pendingList = ListUpdated();
+                var pendingPreview = PreviewUpdated();
+                var responsive = main.Enabled && !main.UseWaitCursor;
+                main.Update();
+                AddressingSmoke.Capture(main.Handle, screenshots, scenario + "-pending");
+                using var dismiss = new Forms.Timer { Interval = 50 };
+                var sawError = false;
+                dismiss.Tick += (_, _) =>
+                {
+                    var dialog = FindWindow("#32770", "Could not send mail");
+                    if (dialog == IntPtr.Zero || GetForegroundWindow() != dialog) return;
+                    sawError = true;
+                    Forms.SendKeys.Send("{ENTER}");
+                };
+                if (reject) dismiss.Start();
+                acceptDelivery.SetResult();
+                var outcome = reject ? OutgoingStates.Outbox : OutgoingStates.Sent;
+                Wait(() => services.Database.GetOutgoing(toSend.Id)?.Status == outcome && (!reject || sawError), "delivery outcome missing");
+                var destination = reject ? LocalFolderKinds.Outbox : LocalFolderKinds.Sent;
+                tree.SelectedNode = tree.Nodes.Find("LocalFolder:" + destination, true).Single();
+                Wait(() => reject ? Rows().OfType<OutgoingMessage>().Any(d => d.Id == toSend.Id && d.LastError != null)
+                    : Rows().OfType<MessageSummary>().Any(m => m.Subject == toSend.Subject), "message missing from " + destination);
+                main.Close();
+                Check(pendingList && pendingPreview && responsive,
+                    $"Before SMTP reply: list updated={pendingList}, preview updated={pendingPreview}, responsive={responsive}");
+                return;
+            }
             if (sendOnly)
             {
                 Check(list.VirtualListSize > 50, "scroll fixture not loaded");
@@ -483,4 +547,6 @@ internal static class ShortcutSmoke
     }
     private static void Check(bool condition, string message) { if (!condition) throw new InvalidOperationException(message); }
     [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+    [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    private static extern IntPtr FindWindow(string className, string title);
 }

@@ -577,10 +577,9 @@ try
         ExportPicturesSmoke.Run(app, root, services, Option(args, "--screenshots"));
         return 0;
     }
-    if (scenario is "shortcuts" or "compose-input" or "compose-send" or "send-recovery")
+    if (scenario is "shortcuts" or "compose-input" or "compose-send" or "send-recovery" or "draft-send" or "draft-send-rejected")
     {
-        ShortcutSmoke.Run(app, root, services, scenario == "compose-input", Option(args, "--screenshots"),
-            scenario == "compose-send", scenario == "send-recovery");
+        ShortcutSmoke.Run(app, root, services, scenario, Option(args, "--screenshots"));
         if (scenario == "send-recovery") ExportFixtureDatabase();
         return 0;
     }

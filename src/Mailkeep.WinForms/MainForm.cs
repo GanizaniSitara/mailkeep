@@ -3100,6 +3100,11 @@ internal sealed partial class MainForm : Form
                 if (compose.ShouldQueue)
                 {
                     await _services.Send.QueueAsync(draft.Id);
+                    // The saved draft leaves this folder when the queue write commits, even if
+                    // delivery takes a while. Advance the reading pane with the selected row.
+                    if (CurrentMessageScope == _shownMessageScope && _messages.SelectedIndices.Count == 1
+                        && Current() is OutgoingMessage { Status: OutgoingStates.Draft } selected && selected.Id == draft.Id)
+                        RemoveRows(row => row is OutgoingMessage outgoing && outgoing.Id == draft.Id);
                     sendNow = OptionsForm.SendSettings.Immediately(_services.Database);
                     _status.Text = sendNow ? "Sending…" : "Message placed in the Outbox — it goes with the next Send/Receive";
                 }
@@ -3109,7 +3114,7 @@ internal sealed partial class MainForm : Form
                 completed = true;
                 if (sendNow)
                     sendAfterClose = draft.Id;
-                refreshAfterClose = true;
+                refreshAfterClose = !sendNow || draftId is not null;
             });
             // Keep the same editor and the saved draft ID after an error. Retrying must neither lose
             // the user's text/attachments nor create another draft if saving succeeded but queueing failed.
@@ -3121,7 +3126,7 @@ internal sealed partial class MainForm : Form
             _composes.Remove(compose);
             if (sendAfterClose is { } outgoingId)
                 BeginInvoke(() => { _ = SendComposeInBackgroundAsync(outgoingId); });
-            else if (refreshAfterClose)
+            if (refreshAfterClose)
                 BeginInvoke(() => { _ = RefreshAfterComposeAsync(); });
         };
         // No owner: minimizing the main window must not hide an owned compose window.
