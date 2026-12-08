@@ -3088,7 +3088,7 @@ internal sealed partial class MainForm : Form
             var attachmentPaths = compose.AttachmentPaths;
             var draftId = compose.DraftId;
             var completed = false;
-            await RunBusyAsync(null, compose.ShouldQueue ? "Placing the message in the Outbox…" : "Saving draft…", async () =>
+            await RunBusyAsync(null, "Saving draft…", async () =>
             {
                 var draft = await Task.Run(() => _services.Send.SaveDraft(identityId, to, subject, body,
                     cc, bcc, draftId, attachmentPaths, bodyHtml));
@@ -3099,13 +3099,14 @@ internal sealed partial class MainForm : Form
                 var sendNow = false;
                 if (compose.ShouldQueue)
                 {
-                    await _services.Send.QueueAsync(draft.Id);
+                    _status.Text = "Placing the message in the Outbox…";
+                    await Task.Run(() => _services.Send.QueueAsync(draft.Id));
                     // The saved draft leaves this folder when the queue write commits, even if
                     // delivery takes a while. Advance the reading pane with the selected row.
                     if (CurrentMessageScope == _shownMessageScope && _messages.SelectedIndices.Count == 1
                         && Current() is OutgoingMessage { Status: OutgoingStates.Draft } selected && selected.Id == draft.Id)
                         RemoveRows(row => row is OutgoingMessage outgoing && outgoing.Id == draft.Id);
-                    sendNow = OptionsForm.SendSettings.Immediately(_services.Database);
+                    sendNow = await Task.Run(() => OptionsForm.SendSettings.Immediately(_services.Database));
                     _status.Text = sendNow ? "Sending…" : "Message placed in the Outbox — it goes with the next Send/Receive";
                 }
                 else _status.Text = "Draft saved";
