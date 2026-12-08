@@ -3088,7 +3088,7 @@ internal sealed partial class MainForm : Form
             var attachmentPaths = compose.AttachmentPaths;
             var draftId = compose.DraftId;
             var completed = false;
-            await RunBusyAsync(null, compose.ShouldQueue ? "Placing the message in the Outbox…" : "Saving draft…", async () =>
+            await RunBusyAsync(null, "Saving draft…", async () =>
             {
                 var draft = await Task.Run(() => _services.Send.SaveDraft(identityId, to, subject, body,
                     cc, bcc, draftId, attachmentPaths, bodyHtml));
@@ -3099,13 +3099,14 @@ internal sealed partial class MainForm : Form
                 var sendNow = false;
                 if (compose.ShouldQueue)
                 {
-                    await _services.Send.QueueAsync(draft.Id);
+                    _status.Text = "Placing the message in the Outbox…";
+                    await Task.Run(() => _services.Send.QueueAsync(draft.Id));
                     // The saved draft leaves this folder when the queue write commits, even if
                     // delivery takes a while. Advance the reading pane with the selected row.
                     if (CurrentMessageScope == _shownMessageScope && _messages.SelectedIndices.Count == 1
                         && Current() is OutgoingMessage { Status: OutgoingStates.Draft } selected && selected.Id == draft.Id)
                         RemoveRows(row => row is OutgoingMessage outgoing && outgoing.Id == draft.Id);
-                    sendNow = OptionsForm.SendSettings.Immediately(_services.Database);
+                    sendNow = await Task.Run(() => OptionsForm.SendSettings.Immediately(_services.Database));
                     _status.Text = sendNow ? "Sending…" : "Message placed in the Outbox — it goes with the next Send/Receive";
                 }
                 else _status.Text = "Draft saved";
@@ -3115,7 +3116,7 @@ internal sealed partial class MainForm : Form
                 if (sendNow)
                     sendAfterClose = draft.Id;
                 refreshAfterClose = !sendNow || draftId is not null;
-            });
+            }, errorTitle: compose.ShouldQueue ? "Could not place message in Outbox" : "Could not save draft");
             // Keep the same editor and the saved draft ID after an error. Retrying must neither lose
             // the user's text/attachments nor create another draft if saving succeeded but queueing failed.
             return completed;
@@ -3832,7 +3833,7 @@ internal sealed partial class MainForm : Form
     }
 
     private async Task RunBusyAsync(ToolStripItem? source, string message, Func<Task> action, AuthorizationTrace? authorizationTrace = null,
-        bool showWaitCursor = true)
+        bool showWaitCursor = true, string? errorTitle = null)
     {
         var previous = source?.Enabled ?? false;
         var previousCursor = UseWaitCursor;
@@ -3847,7 +3848,7 @@ internal sealed partial class MainForm : Form
             await RefreshAfterReceiveAsync(reloadMessages: true);
             _status.Text = "Receive stopped. Downloaded messages have been kept.";
         }
-        catch (Exception exception) { authorizationTrace?.Fail(exception); ShowError(message, exception); }
+        catch (Exception exception) { authorizationTrace?.Fail(exception); ShowError(errorTitle ?? message, exception); }
         finally { if (showWaitCursor) UseWaitCursor = previousCursor; if (source is not null) source.Enabled = previous; }
     }
 
