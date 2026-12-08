@@ -3116,7 +3116,7 @@ internal sealed partial class MainForm : Form
                 if (sendNow)
                     sendAfterClose = draft.Id;
                 refreshAfterClose = !sendNow || draftId is not null;
-            });
+            }, errorTitle: compose.ShouldQueue ? "Could not place message in Outbox" : "Could not save draft");
             // Keep the same editor and the saved draft ID after an error. Retrying must neither lose
             // the user's text/attachments nor create another draft if saving succeeded but queueing failed.
             return completed;
@@ -3833,7 +3833,7 @@ internal sealed partial class MainForm : Form
     }
 
     private async Task RunBusyAsync(ToolStripItem? source, string message, Func<Task> action, AuthorizationTrace? authorizationTrace = null,
-        bool showWaitCursor = true)
+        bool showWaitCursor = true, string? errorTitle = null)
     {
         var previous = source?.Enabled ?? false;
         var previousCursor = UseWaitCursor;
@@ -3848,7 +3848,7 @@ internal sealed partial class MainForm : Form
             await RefreshAfterReceiveAsync(reloadMessages: true);
             _status.Text = "Receive stopped. Downloaded messages have been kept.";
         }
-        catch (Exception exception) { authorizationTrace?.Fail(exception); ShowError(message, exception); }
+        catch (Exception exception) { authorizationTrace?.Fail(exception); ShowError(errorTitle ?? message, exception); }
         finally { if (showWaitCursor) UseWaitCursor = previousCursor; if (source is not null) source.Enabled = previous; }
     }
 
