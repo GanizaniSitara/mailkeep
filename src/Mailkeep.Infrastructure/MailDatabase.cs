@@ -1305,7 +1305,9 @@ public sealed partial class MailDatabase
         return moved + CopyMessagesToLocal(fresh, folder, id => MailContract.AdoptedCopyKeyPrefix + id);
     }
 
-    public int MoveMessages(IReadOnlyList<long> messageIds, string folder)
+    public int MoveMessages(IReadOnlyList<long> messageIds, string folder) => MoveMessages(messageIds, folder, null);
+
+    public int MoveMessages(IReadOnlyList<long> messageIds, string folder, Action? onCommitted)
     {
         using var connection = Open();
         using var transaction = connection.BeginTransaction();
@@ -1333,7 +1335,14 @@ public sealed partial class MailDatabase
             }
         }
         transaction.Commit();
-        FolderStorage.Flush();
+        onCommitted?.Invoke();
+        try { FolderStorage.Flush(); }
+        catch (FolderStorageRecoveryException error) when (onCommitted is not null && error.InnerException is FolderOperationBusyException)
+        {
+            // A concurrent replay may still be copying this batch. Recheck the journal and
+            // retry only its idempotent replay, never the committed message move.
+            FolderStorage.Flush();
+        }
         return moved;
     }
 

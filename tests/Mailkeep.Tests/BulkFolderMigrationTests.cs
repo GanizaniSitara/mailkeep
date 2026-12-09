@@ -218,6 +218,30 @@ public sealed class BulkFolderMigrationTests : IDisposable
     }
 
     [Fact]
+    public async Task BulkMoveFinishesWhenAnotherFolderWriterOutlastsTheLeaseTimeout()
+    {
+        var destination = services.Database.CreateLocalFolder("Filed", null);
+        var bytes = originals.Values.First();
+        var ids = Enumerable.Range(0, 3).Select(i => services.Database.Upsert(new("live", "owner", "deleted",
+            $"held-{i}", null, 0, "Held move", "", "", [], DateTimeOffset.UnixEpoch, bytes.Length, true, 0,
+            "Body", null, services.Blobs.Put(bytes)))).ToArray();
+        Migration.Run(Migration.Preview().Confirmation, publish: true);
+        var locked = new TaskCompletionSource<FileStream>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var move = Task.Run(() => services.Database.MoveMessages(ids, destination.Key, () =>
+            locked.SetResult(new FileStream(Path.Combine(root, "bound-folders", ".operation.lock"),
+                FileMode.Open, FileAccess.ReadWrite, FileShare.None))));
+        using (await locked.Task.WaitAsync(TimeSpan.FromSeconds(10)))
+        {
+            Assert.Equal(ids.Length, services.Database.ListMessagesForAccounts(["owner"], destination.Key).Count);
+            Assert.Empty(services.Database.ListMessagesForAccounts(["owner"], "deleted"));
+            await Task.Delay(TimeSpan.FromSeconds(38));
+            Assert.False(move.IsCompleted);
+        }
+        Assert.Equal(ids.Length, await move.WaitAsync(TimeSpan.FromSeconds(20)));
+        Assert.Equal(0L, Sql("SELECT count(*) FROM bulk_journal"));
+    }
+
+    [Fact]
     public void NativeMovesAndFolderRenamesRemainRecoverable()
     {
         var a = services.Database.CreateLocalFolder("Native A", null);

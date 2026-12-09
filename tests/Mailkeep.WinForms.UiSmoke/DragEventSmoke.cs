@@ -89,7 +89,19 @@ internal static class DragEventSmoke
                 timer.Start();
                 Pump(() => ticks >= 8, "Inbox selection stopped pumping events during a held move.");
                 Check(!((Task)type.GetField("_filing", flags)!.GetValue(form)!).IsCompleted, "Fixture did not hold the filing write.");
+                using var replayLock = bulkStorage ? new FileStream(Path.Combine(root, "bound-folders", ".operation.lock"),
+                    FileMode.Open, FileAccess.ReadWrite, FileShare.None) : null;
                 writer.Rollback();
+                if (bulkStorage)
+                {
+                    Pump(() => list.VirtualListSize == 3 && receivedIds.All(id => Enumerable.Range(0, list.VirtualListSize)
+                        .Any(i => list.Items[i].Tag is MessageSummary row && row.Id == id)),
+                        "Destination did not show the committed move while folder replay was held.");
+                    Select(sunday.Key, 0);
+                    Select(LocalFolderKinds.Inbox, 3);
+                    Check(!((Task)type.GetField("_filing", flags)!.GetValue(form)!).IsCompleted,
+                        "Fixture did not hold portable-folder replay.");
+                }
             }
             Pump(() => services.Database.MessageFolders(receivedIds).Count(pair => pair.Value == LocalFolderKinds.Inbox) == 2,
                 "Sunday messages did not reach Inbox in storage.");
