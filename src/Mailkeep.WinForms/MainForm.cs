@@ -1329,7 +1329,7 @@ internal sealed partial class MainForm : Form
         var generation = ++_loadGeneration;
         // A refresh requested while filing must read the committed destination, not resurrect
         // the source rows that were already removed from the list.
-        try { await _filing; } catch (Exception) { }
+        try { await _filingVisible; } catch (Exception) { }
         if (IsDisposed || Disposing || generation != _loadGeneration) return;
         try
         {
@@ -3487,16 +3487,18 @@ internal sealed partial class MainForm : Form
         });
         PushUndo(undo);
         int moved;
+        var committed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var writing = Task.Run(() =>
         {
-            var count = own.Length > 0 ? _services.Database.MoveMessages(own, folder) : 0;
+            var count = own.Length > 0 ? _services.Database.MoveMessages(own, folder,
+                adopting.Length == 0 ? () => committed.TrySetResult() : null) : 0;
             if (adopting.Length == 0) return count;
             before = _services.Database.AdoptedCopies(adopting);
             count += _services.Database.AdoptMessages(adopting, folder);
             after = _services.Database.AdoptedCopies(adopting);
             return count;
         });
-        TrackFiling(writing);
+        TrackFiling(writing, Task.WhenAny(writing, committed.Task));
         try { moved = await writing; }
         catch (Exception error)
         {
@@ -3523,9 +3525,12 @@ internal sealed partial class MainForm : Form
     }
     /// <summary>The filing still being written, which an undo or reload waits for before reading.</summary>
     private Task _filing = Task.CompletedTask;
+    private Task _filingVisible = Task.CompletedTask;
 
-    private void TrackFiling(Task work)
+    private void TrackFiling(Task work, Task? visible = null)
     {
+        var readBarrier = visible ?? work;
+        _filingVisible = _filingVisible.IsCompleted ? readBarrier : AwaitBothAsync(_filingVisible, readBarrier);
         var previous = _filing;
         _filing = previous.IsCompleted ? work : AwaitBothAsync(previous, work);
         static async Task AwaitBothAsync(Task first, Task second)
