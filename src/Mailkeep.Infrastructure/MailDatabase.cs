@@ -768,22 +768,25 @@ public sealed partial class MailDatabase
     public MessageContent? GetMessage(long id) => GetMessage(id, null);
 
     public MessageContent? GetMessage(long id, Action<string, double>? measure)
+        => GetMessage(id, measure, default);
+
+    public MessageContent? GetMessage(long id, Action<string, double>? measure, CancellationToken token)
     {
         var clock = System.Diagnostics.Stopwatch.StartNew();
-        try { return ReadMessage(id, measure); }
+        try { return ReadMessage(id, measure, token); }
         finally { measure?.Invoke("total", clock.Elapsed.TotalMilliseconds); }
     }
 
-    private MessageContent? ReadMessage(long id, Action<string, double>? measure)
+    private MessageContent? ReadMessage(long id, Action<string, double>? measure, CancellationToken token)
     {
         var clock = System.Diagnostics.Stopwatch.StartNew();
         void Mark(string phase)
         {
             measure?.Invoke(phase, clock.Elapsed.TotalMilliseconds);
             clock.Restart();
+            token.ThrowIfCancellationRequested();
         }
-        using var connection = OpenProjection();
-        Mark("projection_open");
+        using var connection = OpenProjection(Mark, token);
         id = AdoptionCleanup.ResolveId(connection, id);
         Mark("alias_lookup");
         using var command = connection.CreateCommand();
@@ -2409,7 +2412,7 @@ public sealed partial class MailDatabase
 
     // Reads use the last committed projection. They must not start or wait for a
     // global folder writer; startup and write completion own journal recovery.
-    private SqliteConnection OpenProjection()
+    private SqliteConnection OpenProjection(Action<string>? mark = null, CancellationToken token = default)
     {
         BulkFolderMigration.CheckAvailable(_paths);
         var connection = new SqliteConnection(new SqliteConnectionStringBuilder
@@ -2420,7 +2423,9 @@ public sealed partial class MailDatabase
         try
         {
             connection.Open();
-            FolderStorage.CheckProjectionStorage(connection);
+            mark?.Invoke("projection_open");
+            FolderStorage.CheckProjectionStorage(connection, token);
+            mark?.Invoke("folder_files");
             return connection;
         }
         catch { connection.Dispose(); throw; }

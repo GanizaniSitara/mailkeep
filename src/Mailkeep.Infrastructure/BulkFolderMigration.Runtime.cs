@@ -114,7 +114,7 @@ public sealed partial class BulkFolderMigration
                 Scalar(c, $"CREATE TRIGGER IF NOT EXISTS bulk_tree_{table}_{action} AFTER {action} ON {table} BEGIN UPDATE bulk_hierarchy SET metadata={treeSql},pending=1; END");
     }
 
-    internal void CheckProjectionStorage(SqliteConnection connection)
+    internal void CheckProjectionStorage(SqliteConnection connection, CancellationToken token = default)
     {
         if (!Directory.Exists(BundleDirectory))
             throw new DirectoryNotFoundException("Portable folder storage is missing; refusing the stale projection.");
@@ -123,6 +123,7 @@ public sealed partial class BulkFolderMigration
         using var rows = query.ExecuteReader();
         while (rows.Read())
         {
+            token.ThrowIfCancellationRequested();
             var file = BoundFile(rows.GetString(0));
             if (!File.Exists(file))
                 throw new FileNotFoundException("A portable folder is missing; refusing the stale projection.", file);

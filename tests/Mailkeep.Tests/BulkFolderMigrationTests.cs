@@ -26,6 +26,20 @@ public sealed class BulkFolderMigrationTests : IDisposable
     private BulkFolderMigration Migration => new(services.Paths);
 
     [Fact]
+    public void SupersededPreviewStopsBeforeReadingTheMessage()
+    {
+        using var stop = new CancellationTokenSource();
+        var phases = new List<string>();
+        Assert.Throws<OperationCanceledException>(() => services.Database.GetMessage(1, (phase, _) =>
+        {
+            phases.Add(phase);
+            if (phase == "projection_open") stop.Cancel();
+        }, stop.Token));
+        Assert.Equal(new[] { "projection_open", "total" }, phases);
+        Assert.NotNull(services.Database.GetMessage(1));
+    }
+
+    [Fact]
     public void PortableReadingRecoversMissingAndCorruptCacheWithoutChangingIdentity()
     {
         var paths = originals.Keys.ToDictionary(id => id, id => services.Database.GetMessage(id)!.RawPath!);

@@ -1547,6 +1547,7 @@ internal sealed partial class MainForm : Form
         ++_loadGeneration;
         // Any preview still loading is for a row that may be among those gone.
         _previewGeneration++;
+        _previewReadCancellation?.Cancel();
         var remaining = _rows.Where(row => !remove(row)).ToArray();
         _messages.BeginUpdate();
         try
@@ -2131,6 +2132,8 @@ internal sealed partial class MainForm : Form
     }
 
     private int _previewGeneration;
+    private readonly SemaphoreSlim _previewReadSlot = new(1, 1);
+    private CancellationTokenSource? _previewReadCancellation;
     private bool _previewUpdatePending;
 
     private void QueuePreviewUpdate()
@@ -2140,6 +2143,7 @@ internal sealed partial class MainForm : Form
         // A row change reports deselection before selection. Read the final selection on the next
         // UI turn so the intermediate empty state never clears the message or navigates to blank.
         ++_previewGeneration;
+        _previewReadCancellation?.Cancel();
         InvalidateImageLoad();
         if (_previewUpdatePending || IsDisposed || !IsHandleCreated) return;
         _previewUpdatePending = true;
@@ -2155,6 +2159,7 @@ internal sealed partial class MainForm : Form
     private async Task ShowSelectedMessageCoreAsync(bool waitForReadMark)
     {
         var generation = ++_previewGeneration;
+        _previewReadCancellation?.Cancel();
         var selected = _messages.SelectedIndices.Count;
         if (selected == 0) { ClearPreview(); return; }
         // Several at once is a selection to act on, not something to read. Reading each one as the selection
@@ -2191,22 +2196,36 @@ internal sealed partial class MainForm : Form
         }
         if (Current() is not MessageSummary summary) return;
         var previewClock = Stopwatch.StartNew();
+        using var cancellation = new CancellationTokenSource();
+        _previewReadCancellation = cancellation;
+        var token = cancellation.Token;
         double readMs = 0, policyMs = 0;
         try
         {
-            var (content, policies) = await Task.Run(() =>
+            await _previewReadSlot.WaitAsync(token);
+            MessageContent? content;
+            IReadOnlyDictionary<string, string> policiesForPreview;
+            try
             {
-                var clock = Stopwatch.StartNew();
-                var message = StartupDiagnostics.Time("Preview.GetMessage", () => GetAnyMessage(summary.Id, (phase, elapsed) =>
+                var result = await Task.Run(() =>
                 {
-                    if (elapsed >= 250) TimingLog.MarkBackground($"preview: generation={generation} read_phase={phase} elapsed_ms={elapsed:F1}");
-                }));
-                readMs = clock.Elapsed.TotalMilliseconds;
-                clock.Restart();
-                var permissions = ReadImagePolicies();
-                policyMs = clock.Elapsed.TotalMilliseconds;
-                return (message, permissions);
-            });
+                    token.ThrowIfCancellationRequested();
+                    var clock = Stopwatch.StartNew();
+                    var message = StartupDiagnostics.Time("Preview.GetMessage", () => GetAnyMessage(summary.Id, (phase, elapsed) =>
+                    {
+                        if (elapsed >= 250) TimingLog.MarkBackground($"preview: generation={generation} read_phase={phase} elapsed_ms={elapsed:F1}");
+                    }, token));
+                    readMs = clock.Elapsed.TotalMilliseconds;
+                    token.ThrowIfCancellationRequested();
+                    clock.Restart();
+                    var permissions = ReadImagePolicies();
+                    policyMs = clock.Elapsed.TotalMilliseconds;
+                    return (message, permissions);
+                }, token);
+                content = result.message;
+                policiesForPreview = result.permissions;
+            }
+            finally { _previewReadSlot.Release(); }
             if (content is null || IsDisposed || generation != _previewGeneration
                 || Current() is not MessageSummary current || current.Id != summary.Id)
             {
@@ -2221,7 +2240,7 @@ internal sealed partial class MainForm : Form
             _to.Text = string.Join(", ", content.Summary.Recipients);
             _date.Text = content.Summary.Date?.ToLocalTime() is { } received ? $"{received:d} {received:T}" : "Date unavailable";
             var renderClock = Stopwatch.StartNew();
-            StartupDiagnostics.Time("Preview.ShowBody", () => RenderBody(content, policies));
+            StartupDiagnostics.Time("Preview.ShowBody", () => RenderBody(content, policiesForPreview));
             var renderMs = renderClock.Elapsed.TotalMilliseconds;
             renderClock.Restart();
             StartupDiagnostics.Time("Preview.Attachments", () => _attachments.SetMessage(content));
@@ -2239,10 +2258,12 @@ internal sealed partial class MainForm : Form
                 if (waitForReadMark) await mark;
             }
         }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception exception)
         {
             if (!IsDisposed && generation == _previewGeneration) ShowError("Could not open message", exception);
         }
+        finally { if (ReferenceEquals(_previewReadCancellation, cancellation)) _previewReadCancellation = null; }
     }
 
     private async Task MarkReadAfterPreviewAsync(MessageSummary summary, int generation)
@@ -3899,6 +3920,7 @@ internal sealed partial class MainForm : Form
     private void ClearPreview()
     {
         ++_previewGeneration;
+        _previewReadCancellation?.Cancel();
         // The page view keeps its place: hiding it and showing the text pane here, only for the next message
         // to swap them straight back, flashed the pane white on every change of folder.
         _currentContent = null; _currentOutgoing = null; _subject.Text = "Select a message to read it"; _subject.ForeColor = SystemColors.GrayText; _from.Text = ""; _to.Text = ""; _date.Text = ""; _remoteImages.Clear(); _html.Clear(); _html.Visible = false; _body.Visible = true; _body.Clear(); _attachments.SetMessage(null);

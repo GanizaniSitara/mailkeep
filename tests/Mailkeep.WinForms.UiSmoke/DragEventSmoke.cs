@@ -76,6 +76,28 @@ internal static class DragEventSmoke
             var merged = services.Database.ListLocalFolders().Single(folder => folder.OriginKey == "archive-fixture|Projects/Filed");
             Check(messages.Length == 2, "Expected two received messages.");
             Select(sunday.Key, 2);
+            // Hold the preview reader busy while the user changes selections repeatedly.
+            var slot = (SemaphoreSlim)type.GetField("_previewReadSlot", flags)!.GetValue(form)!;
+            Pump(() => slot.Wait(0), "Previous preview did not finish.");
+            Task Preview(int index)
+            {
+                list.SelectedIndices.Clear();
+                list.SelectedIndices.Add(index);
+                Pump(() => !(bool)type.GetField("_previewUpdatePending", flags)!.GetValue(form)!,
+                    "Selection event was not dispatched.");
+                return (Task)type.GetMethod("ShowSelectedMessageCoreAsync", flags)!.Invoke(form, [false])!;
+            }
+            var finalId = ((MessageSummary)list.Items[1].Tag!).Id;
+            try
+            {
+                var superseded = new[] { Preview(0), Preview(1), Preview(0) };
+                var latest = Preview(1);
+                Pump(() => superseded.All(task => task.IsCompletedSuccessfully), "Superseded previews queued behind the reader.");
+                Check(!latest.IsCompleted, "Latest preview bypassed the held reader.");
+            }
+            finally { slot.Release(); }
+            Pump(() => type.GetField("_currentContent", flags)!.GetValue(form) is MessageContent shown && shown.Summary.Id == finalId,
+                "Latest selection did not reach the reading pane.");
             using (var blocker = new SqliteConnection($"Data Source={services.Paths.DatabasePath};Pooling=False"))
             {
                 blocker.Open();
