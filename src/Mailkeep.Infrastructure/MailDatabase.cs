@@ -948,9 +948,28 @@ public sealed partial class MailDatabase
     }
 
     public bool DeleteMessageLocally(long id, bool permanently = false)
+        => DeleteMessagesLocally([id], permanently) != 0;
+
+    public int DeleteMessagesLocally(IReadOnlyList<long> ids, bool permanently, Action? onCommitted = null)
     {
-        using var connection = Open();
+        using var connection = Open(flushFolders: onCommitted is null);
         using var transaction = connection.BeginTransaction();
+        var removed = false;
+        var changed = 0;
+        foreach (var id in ids.Distinct())
+            if (DeleteLocalRow(connection, transaction, id, permanently, ref removed)) changed++;
+        transaction.Commit();
+        FlushCommittedChange(onCommitted);
+        if (removed)
+        {
+            SweepUnreferencedBlobs(discoverOrphans: false, onlyUnchecked: true);
+            PreviewFiles.Cleanup(_paths);
+        }
+        return changed;
+    }
+
+    private static bool DeleteLocalRow(SqliteConnection connection, SqliteTransaction transaction, long id, bool permanently, ref bool removed)
+    {
         string source;
         string account;
         string folder;
@@ -981,6 +1000,7 @@ public sealed partial class MailDatabase
         tombstone.ExecuteNonQuery();
         if (permanently || folder.Equals(LocalFolderKinds.Deleted, StringComparison.OrdinalIgnoreCase))
         {
+            removed = true;
             using var fts = connection.CreateCommand();
             fts.Transaction = transaction;
             fts.CommandText = "DELETE FROM messages_fts WHERE rowid=$id";
@@ -1000,13 +1020,6 @@ public sealed partial class MailDatabase
             move.Parameters.AddWithValue("$folder", LocalFolderKinds.Deleted);
             move.Parameters.AddWithValue("$id", id);
             move.ExecuteNonQuery();
-        }
-        transaction.Commit();
-        FolderStorage.Flush();
-        if (permanently || folder.Equals(LocalFolderKinds.Deleted, StringComparison.OrdinalIgnoreCase))
-        {
-            SweepUnreferencedBlobs(discoverOrphans: false, onlyUnchecked: true);
-            PreviewFiles.Cleanup(_paths);
         }
         return true;
     }
@@ -1338,6 +1351,12 @@ public sealed partial class MailDatabase
             }
         }
         transaction.Commit();
+        FlushCommittedChange(onCommitted);
+        return moved;
+    }
+
+    private void FlushCommittedChange(Action? onCommitted)
+    {
         onCommitted?.Invoke();
         try { FolderStorage.Flush(); }
         catch (FolderStorageRecoveryException error) when (onCommitted is not null && error.InnerException is FolderOperationBusyException)
@@ -1346,7 +1365,6 @@ public sealed partial class MailDatabase
             // retry only its idempotent replay, never the committed message move.
             FolderStorage.Flush();
         }
-        return moved;
     }
 
     private static void RequireFilingDestination(SqliteConnection connection, SqliteTransaction transaction, string folder)

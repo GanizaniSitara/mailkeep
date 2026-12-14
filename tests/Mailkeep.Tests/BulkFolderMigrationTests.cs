@@ -231,23 +231,29 @@ public sealed class BulkFolderMigrationTests : IDisposable
         Assert.Equal(19, services.Database.VisibleArchiveFolderCounts(["__mailkeep_local_copy__"]).Values.Sum(c => c.Total));
     }
 
-    [Fact]
-    public async Task BulkMoveFinishesWhenAnotherFolderWriterOutlastsTheLeaseTimeout()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task BulkFilingFinishesWhenAnotherFolderWriterOutlastsTheLeaseTimeout(bool delete)
     {
         var destination = services.Database.CreateLocalFolder("Filed", null);
         var bytes = originals.Values.First();
-        var ids = Enumerable.Range(0, 3).Select(i => services.Database.Upsert(new("live", "owner", "deleted",
+        var source = delete ? "inbox" : "deleted";
+        var target = delete ? "deleted" : destination.Key;
+        var ids = Enumerable.Range(0, 3).Select(i => services.Database.Upsert(new("live", "owner", source,
             $"held-{i}", null, 0, "Held move", "", "", [], DateTimeOffset.UnixEpoch, bytes.Length, true, 0,
             "Body", null, services.Blobs.Put(bytes)))).ToArray();
         Migration.Run(Migration.Preview().Confirmation, publish: true);
         var locked = new TaskCompletionSource<FileStream>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var move = Task.Run(() => services.Database.MoveMessages(ids, destination.Key, () =>
-            locked.SetResult(new FileStream(Path.Combine(root, "bound-folders", ".operation.lock"),
-                FileMode.Open, FileAccess.ReadWrite, FileShare.None))));
-        using (await locked.Task.WaitAsync(TimeSpan.FromSeconds(10)))
+        void HoldLease() => locked.SetResult(new FileStream(Path.Combine(root, "bound-folders", ".operation.lock"),
+            FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None));
+        var move = Task.Run(() => delete ? services.Database.DeleteMessagesLocally(ids, false, HoldLease)
+            : services.Database.MoveMessages(ids, target, HoldLease));
+        if (await Task.WhenAny(locked.Task, move).WaitAsync(TimeSpan.FromSeconds(15)) == move) await move;
+        using (await locked.Task)
         {
-            Assert.Equal(ids.Length, services.Database.ListMessagesForAccounts(["owner"], destination.Key).Count);
-            Assert.Empty(services.Database.ListMessagesForAccounts(["owner"], "deleted"));
+            Assert.Equal(ids.Length, services.Database.ListMessagesForAccounts(["owner"], target).Count);
+            Assert.Empty(services.Database.ListMessagesForAccounts(["owner"], source));
             await Task.Delay(TimeSpan.FromSeconds(38));
             Assert.False(move.IsCompleted);
         }

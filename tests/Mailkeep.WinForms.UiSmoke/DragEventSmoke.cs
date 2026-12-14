@@ -8,7 +8,7 @@ using Forms = System.Windows.Forms;
 
 internal static class DragEventSmoke
 {
-    public static void Run(string app, string root, MailkeepServices services, bool bulkStorage = false, string? screenshots = null)
+    public static void Run(string app, string root, MailkeepServices services, bool bulkStorage = false, string? screenshots = null, bool deleteRefresh = false)
     {
         var sunday = services.Database.CreateLocalFolder("Sunday", null);
         var receivedIds = services.Database.ListMessages().Where(m => m.Account == "local-fixture").Select(m => m.Id).ToArray();
@@ -140,6 +140,30 @@ internal static class DragEventSmoke
                 image.Save(Path.Combine(screenshots, "first-inbox-visit.png"));
             }
             messages = CurrentMessages();
+            if (deleteRefresh)
+            {
+                var filing = (Task)type.GetField("_filing", flags)!.GetValue(form)!;
+                Pump(() => filing.IsCompletedSuccessfully, "Setup filing did not finish.");
+                using (new FileStream(Path.Combine(root, "bound-folders", ".operation.lock"), FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                {
+                    var deletes = receivedIds.Select(id => (Task)type.GetMethod("DeleteMessagesAsync", flags)!
+                        .Invoke(form, [new[] { messages.Single(m => m.Id == id) }, false])!).ToArray();
+                    Select(sunday.Key, 0);
+                    Select(LocalFolderKinds.Inbox, 1);
+                    Check(list.Items[0].Tag is MessageSummary remaining && !receivedIds.Contains(remaining.Id), "Inbox retained deleted mail.");
+                    Check(deletes.All(task => !task.IsCompleted), "Replay lock did not hold both deletes.");
+                    Check(services.Database.MessageFolders(receivedIds).Count(pair => pair.Value == LocalFolderKinds.Deleted) == 2,
+                        "Both deletions must be committed while replay is held.");
+                    if (screenshots is not null)
+                    {
+                        using var shot = new System.Drawing.Bitmap(form.Width, form.Height);
+                        form.DrawToBitmap(shot, form.ClientRectangle);
+                        shot.Save(Path.Combine(screenshots, "inbox-after-deletes.png"));
+                    }
+                }
+                Pump(() => ((Task)type.GetField("_filing", flags)!.GetValue(form)!).IsCompletedSuccessfully, "Delete replay did not finish.");
+                return;
+            }
             Select(LocalFolderKinds.Drafts, 0);
             Select(LocalFolderKinds.Inbox, 3);
             Drag(messages, LocalFolderKinds.Drafts, false);

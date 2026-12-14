@@ -2703,8 +2703,10 @@ internal sealed partial class MainForm : Form
             var undo = binned.Count > 0 ? new UndoableMove("Deleted Items",
                 () => binned.Count(pair => _services.Database.RestoreDeleted(pair.Key, pair.Value))) : null;
             if (undo is not null) PushUndo(undo);
-            var deleting = Task.Run(() => _services.Sync.DeleteManyAsync(chosen, permanently: permanently));
-            TrackFiling(deleting);
+            var ids = chosen.Select(message => message.Id).ToArray();
+            var committed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var deleting = Task.Run(() => _services.Database.DeleteMessagesLocally(ids, permanently, () => committed.TrySetResult()));
+            TrackFiling(deleting, Task.WhenAny(deleting, committed.Task));
             try { await deleting; }
             catch (Exception error)
             {
