@@ -26,6 +26,20 @@ public sealed class BulkFolderMigrationTests : IDisposable
     private BulkFolderMigration Migration => new(services.Paths);
 
     [Fact]
+    public void SupersededPreviewStopsBeforeReadingTheMessage()
+    {
+        using var stop = new CancellationTokenSource();
+        var phases = new List<string>();
+        Assert.Throws<OperationCanceledException>(() => services.Database.GetMessage(1, (phase, _) =>
+        {
+            phases.Add(phase);
+            if (phase == "projection_open") stop.Cancel();
+        }, stop.Token));
+        Assert.Equal(new[] { "projection_open", "total" }, phases);
+        Assert.NotNull(services.Database.GetMessage(1));
+    }
+
+    [Fact]
     public void PortableReadingRecoversMissingAndCorruptCacheWithoutChangingIdentity()
     {
         var paths = originals.Keys.ToDictionary(id => id, id => services.Database.GetMessage(id)!.RawPath!);
@@ -215,6 +229,36 @@ public sealed class BulkFolderMigrationTests : IDisposable
         Assert.Equal(20, Migration.RebuildProjection());
         Assert.Equal(1L, Sql("SELECT count(*) FROM messages WHERE source='live'"));
         Assert.Equal(19, services.Database.VisibleArchiveFolderCounts(["__mailkeep_local_copy__"]).Values.Sum(c => c.Total));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task BulkFilingFinishesWhenAnotherFolderWriterOutlastsTheLeaseTimeout(bool delete)
+    {
+        var destination = services.Database.CreateLocalFolder("Filed", null);
+        var bytes = originals.Values.First();
+        var source = delete ? "inbox" : "deleted";
+        var target = delete ? "deleted" : destination.Key;
+        var ids = Enumerable.Range(0, 3).Select(i => services.Database.Upsert(new("live", "owner", source,
+            $"held-{i}", null, 0, "Held move", "", "", [], DateTimeOffset.UnixEpoch, bytes.Length, true, 0,
+            "Body", null, services.Blobs.Put(bytes)))).ToArray();
+        Migration.Run(Migration.Preview().Confirmation, publish: true);
+        var locked = new TaskCompletionSource<FileStream>(TaskCreationOptions.RunContinuationsAsynchronously);
+        void HoldLease() => locked.SetResult(new FileStream(Path.Combine(root, "bound-folders", ".operation.lock"),
+            FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None));
+        var move = Task.Run(() => delete ? services.Database.DeleteMessagesLocally(ids, false, HoldLease)
+            : services.Database.MoveMessages(ids, target, HoldLease));
+        if (await Task.WhenAny(locked.Task, move).WaitAsync(TimeSpan.FromSeconds(15)) == move) await move;
+        using (await locked.Task)
+        {
+            Assert.Equal(ids.Length, services.Database.ListMessagesForAccounts(["owner"], target).Count);
+            Assert.Empty(services.Database.ListMessagesForAccounts(["owner"], source));
+            await Task.Delay(TimeSpan.FromSeconds(38));
+            Assert.False(move.IsCompleted);
+        }
+        Assert.Equal(ids.Length, await move.WaitAsync(TimeSpan.FromSeconds(20)));
+        Assert.Equal(0L, Sql("SELECT count(*) FROM bulk_journal"));
     }
 
     [Fact]

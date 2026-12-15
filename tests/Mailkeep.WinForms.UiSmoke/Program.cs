@@ -30,7 +30,8 @@ if (scenario == "pilot-consolidation-copy")
     return PilotConsolidationSmoke.ExistingCopy(Option(args, "--screenshots")!, Option(args, "--confirm-plan")!);
 if (scenario == "pilot-folder-copy")
     return PilotConsolidationSmoke.FolderCopy(Option(args, "--screenshots")!);
-var bulkDrag = scenario == "bulk-drag-events";
+var deleteRefresh = scenario == "delete-inbox-refresh";
+var bulkDrag = scenario == "bulk-drag-events" || deleteRefresh;
 if (bulkDrag) scenario = "drag-events";
 if (scenario == "bulk-performance")
     return BulkPerformanceSmoke.Run(app, Option(args, "--screenshots")!);
@@ -564,7 +565,7 @@ try
     }
     if (scenario == "drag-events")
     {
-        DragEventSmoke.Run(app, root, services, bulkDrag, Option(args, "--screenshots"));
+        DragEventSmoke.Run(app, root, services, bulkDrag, Option(args, "--screenshots"), deleteRefresh);
         return 0;
     }
     if (scenario == "toolbar-find-layout")

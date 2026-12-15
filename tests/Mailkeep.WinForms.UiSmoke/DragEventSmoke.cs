@@ -8,7 +8,7 @@ using Forms = System.Windows.Forms;
 
 internal static class DragEventSmoke
 {
-    public static void Run(string app, string root, MailkeepServices services, bool bulkStorage = false, string? screenshots = null)
+    public static void Run(string app, string root, MailkeepServices services, bool bulkStorage = false, string? screenshots = null, bool deleteRefresh = false)
     {
         var sunday = services.Database.CreateLocalFolder("Sunday", null);
         var receivedIds = services.Database.ListMessages().Where(m => m.Account == "local-fixture").Select(m => m.Id).ToArray();
@@ -76,6 +76,28 @@ internal static class DragEventSmoke
             var merged = services.Database.ListLocalFolders().Single(folder => folder.OriginKey == "archive-fixture|Projects/Filed");
             Check(messages.Length == 2, "Expected two received messages.");
             Select(sunday.Key, 2);
+            // Hold the preview reader busy while the user changes selections repeatedly.
+            var slot = (SemaphoreSlim)type.GetField("_previewReadSlot", flags)!.GetValue(form)!;
+            Pump(() => slot.Wait(0), "Previous preview did not finish.");
+            Task Preview(int index)
+            {
+                list.SelectedIndices.Clear();
+                list.SelectedIndices.Add(index);
+                Pump(() => !(bool)type.GetField("_previewUpdatePending", flags)!.GetValue(form)!,
+                    "Selection event was not dispatched.");
+                return (Task)type.GetMethod("ShowSelectedMessageCoreAsync", flags)!.Invoke(form, [false])!;
+            }
+            var finalId = ((MessageSummary)list.Items[1].Tag!).Id;
+            try
+            {
+                var superseded = new[] { Preview(0), Preview(1), Preview(0) };
+                var latest = Preview(1);
+                Pump(() => superseded.All(task => task.IsCompletedSuccessfully), "Superseded previews queued behind the reader.");
+                Check(!latest.IsCompleted, "Latest preview bypassed the held reader.");
+            }
+            finally { slot.Release(); }
+            Pump(() => type.GetField("_currentContent", flags)!.GetValue(form) is MessageContent shown && shown.Summary.Id == finalId,
+                "Latest selection did not reach the reading pane.");
             using (var blocker = new SqliteConnection($"Data Source={services.Paths.DatabasePath};Pooling=False"))
             {
                 blocker.Open();
@@ -89,7 +111,19 @@ internal static class DragEventSmoke
                 timer.Start();
                 Pump(() => ticks >= 8, "Inbox selection stopped pumping events during a held move.");
                 Check(!((Task)type.GetField("_filing", flags)!.GetValue(form)!).IsCompleted, "Fixture did not hold the filing write.");
+                using var replayLock = bulkStorage ? new FileStream(Path.Combine(root, "bound-folders", ".operation.lock"),
+                    FileMode.Open, FileAccess.ReadWrite, FileShare.None) : null;
                 writer.Rollback();
+                if (bulkStorage)
+                {
+                    Pump(() => list.VirtualListSize == 3 && receivedIds.All(id => Enumerable.Range(0, list.VirtualListSize)
+                        .Any(i => list.Items[i].Tag is MessageSummary row && row.Id == id)),
+                        "Destination did not show the committed move while folder replay was held.");
+                    Select(sunday.Key, 0);
+                    Select(LocalFolderKinds.Inbox, 3);
+                    Check(!((Task)type.GetField("_filing", flags)!.GetValue(form)!).IsCompleted,
+                        "Fixture did not hold portable-folder replay.");
+                }
             }
             Pump(() => services.Database.MessageFolders(receivedIds).Count(pair => pair.Value == LocalFolderKinds.Inbox) == 2,
                 "Sunday messages did not reach Inbox in storage.");
@@ -106,6 +140,30 @@ internal static class DragEventSmoke
                 image.Save(Path.Combine(screenshots, "first-inbox-visit.png"));
             }
             messages = CurrentMessages();
+            if (deleteRefresh)
+            {
+                var filing = (Task)type.GetField("_filing", flags)!.GetValue(form)!;
+                Pump(() => filing.IsCompletedSuccessfully, "Setup filing did not finish.");
+                using (new FileStream(Path.Combine(root, "bound-folders", ".operation.lock"), FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                {
+                    var deletes = receivedIds.Select(id => (Task)type.GetMethod("DeleteMessagesAsync", flags)!
+                        .Invoke(form, [new[] { messages.Single(m => m.Id == id) }, false])!).ToArray();
+                    Select(sunday.Key, 0);
+                    Select(LocalFolderKinds.Inbox, 1);
+                    Check(list.Items[0].Tag is MessageSummary remaining && !receivedIds.Contains(remaining.Id), "Inbox retained deleted mail.");
+                    Check(deletes.All(task => !task.IsCompleted), "Replay lock did not hold both deletes.");
+                    Check(services.Database.MessageFolders(receivedIds).Count(pair => pair.Value == LocalFolderKinds.Deleted) == 2,
+                        "Both deletions must be committed while replay is held.");
+                    if (screenshots is not null)
+                    {
+                        using var shot = new System.Drawing.Bitmap(form.Width, form.Height);
+                        form.DrawToBitmap(shot, form.ClientRectangle);
+                        shot.Save(Path.Combine(screenshots, "inbox-after-deletes.png"));
+                    }
+                }
+                Pump(() => ((Task)type.GetField("_filing", flags)!.GetValue(form)!).IsCompletedSuccessfully, "Delete replay did not finish.");
+                return;
+            }
             Select(LocalFolderKinds.Drafts, 0);
             Select(LocalFolderKinds.Inbox, 3);
             Drag(messages, LocalFolderKinds.Drafts, false);

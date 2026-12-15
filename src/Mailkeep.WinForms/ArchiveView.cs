@@ -13,8 +13,8 @@ internal sealed partial class MainForm
     private ArchiveWindow? _archiveWindow;
     private bool _archiveTransferInProgress;
 
-    private MessageContent? GetAnyMessage(long id, Action<string, double>? measure = null)
-        => ArchiveStore.Owns(id) ? Archives.Get(id) : _services.Database.GetMessage(id, measure);
+    private MessageContent? GetAnyMessage(long id, Action<string, double>? measure = null, CancellationToken token = default)
+        => ArchiveStore.Owns(id) ? Archives.Get(id) : _services.Database.GetMessage(id, measure, token);
 
     private string ExtractAnyAttachment(long id, int index)
         => ArchiveStore.Owns(id) ? Archives.ExtractAttachment(id, index) : _services.Database.ExtractAttachment(id, index);

@@ -15,6 +15,8 @@ public sealed partial class BulkFolderMigration
             // waiting for its file. Other writers must not fail after only five.
             catch (IOException error) when ((error.HResult & 0xffff) is 32 or 33 && clock.Elapsed < TimeSpan.FromSeconds(35))
             { Thread.Sleep(25); }
+            catch (IOException error) when ((error.HResult & 0xffff) is 32 or 33)
+            { throw new FolderOperationBusyException(error); }
         }
     }
 
@@ -112,7 +114,7 @@ public sealed partial class BulkFolderMigration
                 Scalar(c, $"CREATE TRIGGER IF NOT EXISTS bulk_tree_{table}_{action} AFTER {action} ON {table} BEGIN UPDATE bulk_hierarchy SET metadata={treeSql},pending=1; END");
     }
 
-    internal void CheckProjectionStorage(SqliteConnection connection)
+    internal void CheckProjectionStorage(SqliteConnection connection, CancellationToken token = default)
     {
         if (!Directory.Exists(BundleDirectory))
             throw new DirectoryNotFoundException("Portable folder storage is missing; refusing the stale projection.");
@@ -121,6 +123,7 @@ public sealed partial class BulkFolderMigration
         using var rows = query.ExecuteReader();
         while (rows.Read())
         {
+            token.ThrowIfCancellationRequested();
             var file = BoundFile(rows.GetString(0));
             if (!File.Exists(file))
                 throw new FileNotFoundException("A portable folder is missing; refusing the stale projection.", file);
@@ -137,6 +140,10 @@ public sealed partial class BulkFolderMigration
         if (!Directory.Exists(BundleDirectory))
             throw new DirectoryNotFoundException("Portable folder storage is missing; refusing the stale projection.");
         using var lease = OperationLease();
+        // PortableMimeReader uses a separate connection to find the old occurrence of each
+        // moved message. Publish the index before opening the replay transaction so it can
+        // seek directly even on the first large move in an existing mailbox.
+        Scalar(c, "CREATE INDEX IF NOT EXISTS idx_bulk_journal_message ON bulk_journal(message_id,id)");
         using var tx = c.BeginTransaction();
         using var q = c.CreateCommand(); q.Transaction = tx;
         q.CommandText = "SELECT uuid,source,account,folder,created," + (HasColumn(c, "bulk_bindings", "logical") ? "logical" : "0") + " FROM bulk_bindings";

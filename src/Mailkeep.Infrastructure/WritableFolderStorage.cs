@@ -60,10 +60,10 @@ public sealed partial class WritableFolderStorage(AppPaths paths, RawBlobStore b
         return new(true, Convert.ToInt32(q.ExecuteScalar()), folders.ToArray());
     }
 
-    internal void CheckProjectionStorage(SqliteConnection c)
+    internal void CheckProjectionStorage(SqliteConnection c, CancellationToken token = default)
     {
         if (BulkFolderMigration.HasTable(c, "bulk_bindings"))
-            new BulkFolderMigration(paths).CheckProjectionStorage(c);
+            new BulkFolderMigration(paths).CheckProjectionStorage(c, token);
     }
 
     public int Flush()
