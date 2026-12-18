@@ -3096,7 +3096,6 @@ internal sealed partial class MainForm : Form
         }
         var compose = new ComposeForm(identities, seed, Path.Combine(_services.Paths.Root, "reading-pane"), _services.Database);
         compose.FindMessage = () => { _ = ShowSearchPromptAsync(); };
-        compose.DiscardDraft = DiscardSavedDraftAsync;
         string? sendAfterClose = null;
         var refreshAfterClose = false;
         compose.CommitMessage = async () =>

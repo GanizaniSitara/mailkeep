@@ -74,7 +74,7 @@ internal static class DraftDiscardSmoke
                     if (pid != Environment.ProcessId) return;
                     answered = true;
                     answer.Stop();
-                    SendMessage(GetDlgItem(dialog, compose ? 7 : 6), 0xF5, IntPtr.Zero, IntPtr.Zero);
+                    SendMessage(GetDlgItem(dialog, compose && !scenario.Contains("-save-") ? 7 : 6), 0xF5, IntPtr.Zero, IntPtr.Zero);
                 };
                 answer.Start();
                 if (editor is not null) editor.Close();
@@ -97,6 +97,24 @@ internal static class DraftDiscardSmoke
                 held.Rollback();
             }
             Until(() => editor is null || editor.IsDisposed, "composer close");
+            if (compose)
+            {
+                var savedSubject = draft.Subject + (scenario.Contains("-save-") ? " (unsaved change)" : "");
+                var reopenedDrafts = new MailkeepServices(services.Paths.Root).Database.ListDraftsInFolder(LocalFolderKinds.Drafts);
+                Require(reopenedDrafts.Single(row => row.Id == draft.Id).Subject == savedSubject, "wrong persisted draft after close");
+                Until(() => ((IReadOnlyList<object>)type.GetField("_rows", Flags)!.GetValue(main)!)
+                    .OfType<OutgoingMessage>().Any(row => row.Id == draft.Id && row.Subject == savedSubject), "saved row in Drafts");
+                Require(list.VirtualListSize == drafts.Count && reopenedDrafts.Count == drafts.Count, "draft count changed on close");
+                if (screenshots is not null)
+                {
+                    Directory.CreateDirectory(screenshots);
+                    using var shot = new System.Drawing.Bitmap(main.Width, main.Height);
+                    main.DrawToBitmap(shot, main.ClientRectangle);
+                    shot.Save(Path.Combine(screenshots, scenario + ".png"));
+                }
+                Console.WriteLine($"PASS {scenario}: visible and persisted draft retained under the same ID.");
+                return;
+            }
             Until(() => previewError || list.VirtualListSize == expected.Count, "draft to leave visible list");
             if (draftNode is not null)
             {

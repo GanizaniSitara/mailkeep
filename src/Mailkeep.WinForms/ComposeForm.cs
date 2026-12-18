@@ -115,7 +115,6 @@ internal sealed partial class ComposeForm : Form
     [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     internal Func<Task<bool>>? CommitMessage { get; set; }
     [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
-    internal Func<string, Task<bool>>? DiscardDraft { get; set; }
     public bool ShouldQueue { get; private set; }
     public string IdentityId => _identities[Math.Max(0, _from.SelectedIndex)].Id;
     public IReadOnlyList<string> To => Addresses(_to.Text);
@@ -545,7 +544,7 @@ internal sealed partial class ComposeForm : Form
                 var empty = DraftId is null && _to.TextLength == 0 && _cc.TextLength == 0 && _bcc.TextLength == 0 && _subject.TextLength == 0
                     && AttachmentPaths.Count == 0 && (_plain.Visible ? _plain.Text.Trim().Length == 0 : await _editor.IsEmptyAsync());
                 var prompt = DraftId is null ? "Save changes to this message?"
-                    : "Save changes to this draft?\r\n\r\nChoose No to permanently discard the saved draft.";
+                    : "Save changes to this draft?\r\n\r\nChoose No to keep the previously saved version.";
                 var answer = empty ? DialogResult.No
                     : MessageBox.Show(this, prompt, Text, MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question);
                 if (answer == DialogResult.Yes)
@@ -555,11 +554,6 @@ internal sealed partial class ComposeForm : Form
                     return;
                 }
                 if (answer != DialogResult.No) return;
-                if (DraftId is { } id && DiscardDraft is not null)
-                {
-                    Enabled = false;
-                    if (!await DiscardDraft(id)) return;
-                }
                 _discard = true;
                 DialogResult = DialogResult.Cancel;
                 if (!Modal) Close();
