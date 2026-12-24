@@ -60,6 +60,28 @@ public sealed class FolderManagementTests
     }
 
     [Fact]
+    public void FolderTreeCanBeMovedToDeletedItemsAndRestoredWithMailIntact()
+    {
+        using var temp = new TempDir();
+        var db = new MailkeepServices(temp.Path).Database;
+        db.Initialize();
+        var parent = db.CreateLocalFolder("Project", null);
+        var child = db.CreateLocalFolder("Invoices", parent.Key);
+        var id = db.Upsert(new MessageInput(MailContract.LiveSource, "local", child.Key, "invoice", null, 0,
+            "Invoice", "s@example.invalid", "Sender", ["r@example.invalid"], DateTimeOffset.UnixEpoch,
+            10, true, 0, "Body", null, null));
+        foreach (var destination in new string?[] { LocalFolderKinds.Deleted, null })
+        {
+            Assert.Equal(1, db.MoveLocalFolder(parent.Key, destination));
+            var reopened = new MailkeepServices(temp.Path).Database;
+            var folders = reopened.ListLocalFolders();
+            Assert.Equal(destination, folders.Single(f => f.Key == parent.Key).ParentKey);
+            Assert.Equal(parent.Key, folders.Single(f => f.Key == child.Key).ParentKey);
+            Assert.Equal(child.Key, reopened.GetMessage(id)!.Summary.Folder);
+        }
+    }
+
+    [Fact]
     public void LocalFolderMovesRefuseDescendantsAndMissingParentsWithoutChangingTheTree()
     {
         using var temp = new TempDir();

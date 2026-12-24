@@ -302,7 +302,13 @@ internal sealed partial class MainForm
         var target = SelectedFolder();
         var name = target.Local?.Name ?? target.Archive?.Display;
         if (!target.CanDelete || name is null) return;
-        if (MessageBox.Show(this, $"Delete the folder {name}?", "Delete Folder",
+        var moveToTrash = target.Local is not null;
+        for (var ancestor = _localTree.SelectedNode?.Parent; moveToTrash && ancestor is not null; ancestor = ancestor.Parent)
+            if (ancestor.Tag is LocalFolder { Kind: LocalFolderKinds.Deleted }) moveToTrash = false;
+        var question = moveToTrash
+            ? $"Move {name}, including its messages and subfolders, to Deleted Items?"
+            : $"Delete the folder {name}?";
+        if (MessageBox.Show(this, question, "Delete Folder",
             MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
         if (!BeginFolderChange()) return;
         var deletedKey = FolderKey(_localTree.SelectedNode!);
@@ -324,6 +330,14 @@ internal sealed partial class MainForm
                 TimingLog.MarkBackground($"folder delete: waited for message change {clock.ElapsedMilliseconds} ms");
                 clock.Restart();
                 _status.Text = $"Deleting {name}…";
+            }
+            if (moveToTrash && target.Local is { } folder)
+            {
+                await Task.Run(() => _services.Database.MoveLocalFolder(folder.Key, LocalFolderKinds.Deleted));
+                if (IsDisposed || Disposing) return;
+                await ReloadAccountsAsync();
+                _status.Text = "Folder moved to Deleted Items";
+                return;
             }
             if (target.Local is { } local)
                 await Task.Run(() => _services.Database.DeleteLocalFolder(local.Key));
