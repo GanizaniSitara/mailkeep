@@ -316,6 +316,8 @@ internal sealed partial class MainForm
         var clock = System.Diagnostics.Stopwatch.StartNew();
         try
         {
+            if (moveToTrash && _localTree.SelectedNode?.Parent is { } formerParent)
+                _localTree.SelectedNode = formerParent;
             var pendingFiling = _filing;
             if (!pendingFiling.IsCompleted)
             {
@@ -333,9 +335,26 @@ internal sealed partial class MainForm
             }
             if (moveToTrash && target.Local is { } folder)
             {
-                await Task.Run(() => _services.Database.MoveLocalFolder(folder.Key, LocalFolderKinds.Deleted));
+                var moved = await Task.Run(() => _services.Database.MoveLocalFolder(folder.Key, LocalFolderKinds.Deleted));
                 if (IsDisposed || Disposing) return;
-                await ReloadAccountsAsync();
+                TimingLog.Mark($"folder trash: store move {clock.ElapsedMilliseconds} ms");
+                if (moved == 0) throw new InvalidOperationException("The folder no longer exists.");
+                var node = _localTree.Nodes.Find("LocalFolder:" + folder.Key, true).FirstOrDefault();
+                var trash = _localTree.Nodes.Find("LocalFolder:" + LocalFolderKinds.Deleted, true).FirstOrDefault();
+                if (node is null || trash is null)
+                    await ReloadAccountsAsync();
+                else if (node.Parent != trash)
+                {
+                    ++_sidebarReloadGeneration;
+                    node.Remove();
+                    node.Tag = folder with { ParentKey = LocalFolderKinds.Deleted };
+                    var index = 0;
+                    while (index < trash.Nodes.Count && StringComparer.InvariantCulture.Compare(
+                        trash.Nodes[index].Tag is LocalFolder sibling ? sibling.Name : trash.Nodes[index].Text, folder.Name) <= 0)
+                        index++;
+                    trash.Nodes.Insert(index, node);
+                }
+                TimingLog.Mark($"folder trash: tree updated {clock.ElapsedMilliseconds} ms");
                 _status.Text = "Folder moved to Deleted Items";
                 return;
             }

@@ -93,8 +93,12 @@ internal static class FiledFolderDeleteSmoke
                 {
                     Forms.TreeNode Node(string key) => tree.Nodes.Find("LocalFolder:" + key, true).Single();
                     tree.SelectedNode = Node(todos.Key);
+                    var formerParent = tree.SelectedNode.Parent;
+                    var trashWasExpanded = Node(LocalFolderKinds.Deleted).IsExpanded;
                     Confirm(Forms.Keys.Delete, true);
                     Wait(() => !Field<bool>("_folderChanging"));
+                    Check(tree.SelectedNode == formerParent, "Delete lost the original parent selection or rebuilt the sidebar");
+                    Check(Node(LocalFolderKinds.Deleted).IsExpanded == trashWasExpanded, "Delete changed Deleted Items expansion");
                     VerifyPlacement(LocalFolderKinds.Deleted, "trashed");
                     type.GetMethod("DropFolder", flags)!.Invoke(main, [Node(todos.Key), Node(empty.Key)]);
                     Wait(() => !Field<bool>("_folderChanging"));
