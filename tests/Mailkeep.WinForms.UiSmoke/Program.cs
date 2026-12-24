@@ -49,8 +49,8 @@ if (scenario == "adoption-cleanup")
     return AdoptionCleanupSmoke.Run(app, Option(args, "--screenshots")!);
 if (scenario == "account-authorize")
     return AccountAuthorizeSmoke.Run(app, Option(args, "--screenshots"));
-if (scenario == "filed-folder-delete")
-    return await FiledFolderDeleteSmoke.Run(app, Option(args, "--screenshots"));
+if (scenario is "filed-folder-delete" or "trash-folder-tree")
+    return await FiledFolderDeleteSmoke.Run(app, Option(args, "--screenshots"), scenario == "trash-folder-tree");
 if (scenario == "local-root")
     return LocalRootSmoke.Run(app, Option(args, "--screenshots"));
 if (scenario == "archive-workflow")
