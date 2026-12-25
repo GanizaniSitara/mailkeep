@@ -10,7 +10,7 @@ using Forms = System.Windows.Forms;
 
 internal static class FiledFolderDeleteSmoke
 {
-    public static async Task<int> Run(string app, string? screenshots)
+    public static async Task<int> Run(string app, string? screenshots, bool trashTree)
     {
         Check(Mailkeep.WinForms.UiSmokeAccess.IsInsidersFixture(app), "Insiders VM fixture required");
         await using var receive = new ReceiveFixture(true) { HoldDownload = true };
@@ -50,6 +50,7 @@ internal static class FiledFolderDeleteSmoke
         }
         var shots = screenshots ?? Path.Combine(root, "shots"); Directory.CreateDirectory(shots);
         Ui("filed", true);
+        if (trashTree) return 0;
         db.CreateArchiveFolder("archive", "OE", "OE6 Folders/Friends");
         Check(!db.ListLocalFolders().Any(f => f.Key == friends.Key), "Mirror survived deletion");
         Check(!db.FolderCounts("archive").Any(f => f.Folder == "OE6 Folders/Friends"), "Imported declaration returned");
@@ -88,6 +89,50 @@ internal static class FiledFolderDeleteSmoke
                 T Field<T>(string name) => (T)type.GetField(name, flags)!.GetValue(main)!;
                 void Wait(Func<bool> ready) { var clock = Stopwatch.StartNew(); while (!ready()) { Check(clock.Elapsed.TotalSeconds < 25, "UI did not settle"); Forms.Application.DoEvents(); Thread.Sleep(10); } }
                 main.Show(); Wait(() => Field<bool>("_ready")); var tree = Field<Forms.TreeView>("_localTree");
+                if (trashTree)
+                {
+                    Forms.TreeNode Node(string key) => tree.Nodes.Find("LocalFolder:" + key, true).Single();
+                    tree.SelectedNode = Node(todos.Key);
+                    var formerParent = tree.SelectedNode.Parent;
+                    var trashWasExpanded = Node(LocalFolderKinds.Deleted).IsExpanded;
+                    Confirm(Forms.Keys.Delete, true);
+                    Wait(() => !Field<bool>("_folderChanging"));
+                    Check(tree.SelectedNode == formerParent, "Delete lost the original parent selection or rebuilt the sidebar");
+                    Check(Node(LocalFolderKinds.Deleted).IsExpanded == trashWasExpanded, "Delete changed Deleted Items expansion");
+                    VerifyPlacement(LocalFolderKinds.Deleted, "trashed");
+                    type.GetMethod("DropFolder", flags)!.Invoke(main, [Node(todos.Key), Node(empty.Key)]);
+                    Wait(() => !Field<bool>("_folderChanging"));
+                    VerifyPlacement(empty.Key, "restored");
+                    // Once to Deleted Items, once more from there: the second delete is permanent.
+                    for (var pass = 0; pass < 2; pass++)
+                    {
+                        tree.SelectedNode = Node(todos.Key);
+                        var parent = tree.SelectedNode.Parent;
+                        Confirm(Forms.Keys.Delete, true);
+                        Wait(() => !Field<bool>("_folderChanging"));
+                        Check(tree.SelectedNode == parent, "Delete did not select the parent folder");
+                    }
+                    var purged = new MailkeepServices(root).Database;
+                    Check(!purged.ListLocalFolders().Any(f => f.Key == todos.Key || f.Key == followup.Key), "Purged folders remain");
+                    Check(copies.Values.All(id => purged.GetMessage(id) is null), "Purged messages remain");
+                    main.Close();
+                    return;
+
+                    void VerifyPlacement(string key, string label)
+                    {
+                        Check(Node(todos.Key).Parent == Node(key), "Incorrect parent after " + label);
+                        Check(Node(followup.Key).Parent == Node(todos.Key), "Lost child after " + label);
+                        var reopened = new MailkeepServices(root).Database;
+                        Check(reopened.ListLocalFolders().Single(f => f.Key == todos.Key).ParentKey == key, "Incorrect persisted parent");
+                        tree.SelectedNode = Node(followup.Key);
+                        tree.SelectedNode.EnsureVisible();
+                        Wait(() => Field<Forms.ListView>("_messages").VirtualListSize == 10);
+                        foreach (var id in copies.Values) Check(reopened.GetMessage(id)!.Summary.Folder == followup.Key, "Lost message");
+                        using var shot = new System.Drawing.Bitmap(main.Width, main.Height);
+                        main.DrawToBitmap(shot, main.ClientRectangle);
+                        shot.Save(Path.Combine(shots, label + ".png"));
+                    }
+                }
                 if (!expectFriends) Check(!ArchiveNodes("Parent/A empty").Any(), "Deleted archive folder returned after reopening");
                 Check((tree.Nodes.Find("LocalFolder:" + friends.Key, true).Length != 0) == expectFriends, "Friends tree mismatch");
                 if (expectFriends) { tree.SelectedNode = tree.Nodes.Find("LocalFolder:" + friends.Key, true).Single(); Wait(() => Field<Forms.ListView>("_messages").VirtualListSize == 0); }

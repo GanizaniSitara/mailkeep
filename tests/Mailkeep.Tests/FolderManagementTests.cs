@@ -60,6 +60,28 @@ public sealed class FolderManagementTests
     }
 
     [Fact]
+    public void FolderTreeCanBeMovedToDeletedItemsAndRestoredWithMailIntact()
+    {
+        using var temp = new TempDir();
+        var db = new MailkeepServices(temp.Path).Database;
+        db.Initialize();
+        var parent = db.CreateLocalFolder("Project", null);
+        var child = db.CreateLocalFolder("Invoices", parent.Key);
+        var id = db.Upsert(new MessageInput(MailContract.LiveSource, "local", child.Key, "invoice", null, 0,
+            "Invoice", "s@example.invalid", "Sender", ["r@example.invalid"], DateTimeOffset.UnixEpoch,
+            10, true, 0, "Body", null, null));
+        foreach (var destination in new string?[] { LocalFolderKinds.Deleted, null })
+        {
+            Assert.Equal(1, db.MoveLocalFolder(parent.Key, destination));
+            var reopened = new MailkeepServices(temp.Path).Database;
+            var folders = reopened.ListLocalFolders();
+            Assert.Equal(destination, folders.Single(f => f.Key == parent.Key).ParentKey);
+            Assert.Equal(parent.Key, folders.Single(f => f.Key == child.Key).ParentKey);
+            Assert.Equal(child.Key, reopened.GetMessage(id)!.Summary.Folder);
+        }
+    }
+
+    [Fact]
     public void LocalFolderMovesRefuseDescendantsAndMissingParentsWithoutChangingTheTree()
     {
         using var temp = new TempDir();
@@ -99,6 +121,36 @@ public sealed class FolderManagementTests
         Assert.Null(services.Database.ListLocalFolders().Single(f => f.Key == child.Key).ParentKey);
         services.Database.DeleteLocalFolder(child.Key);
         Assert.DoesNotContain(services.Database.ListLocalFolders(), f => f.Key == child.Key);
+    }
+
+    [Fact]
+    public void ATrashedFolderTreeIsPurgedWithItsMessagesAndNothingOutsideIt()
+    {
+        using var temp = new TempDir();
+        var services = new MailkeepServices(temp.Path);
+        services.Database.Initialize();
+        var db = services.Database;
+        var parent = db.CreateLocalFolder("Old", null);
+        var child = db.CreateLocalFolder("2015", parent.Key);
+        var keep = db.CreateLocalFolder("Keep", null);
+        long Add(string folder, string key) => db.Upsert(new MessageInput(MailContract.LiveSource, "local", folder, key,
+            null, 0, "Message " + key, "s@example.invalid", "S", ["r@example.invalid"], DateTimeOffset.UnixEpoch, 10, true, 0, "body", null, null));
+        var first = Add(parent.Key, "a");
+        var second = Add(child.Key, "b");
+        var kept = Add(keep.Key, "c");
+
+        Assert.Throws<InvalidOperationException>(() => db.PurgeTrashedFolder(parent.Key));
+        Assert.NotNull(db.GetMessage(first));
+
+        db.MoveLocalFolder(parent.Key, LocalFolderKinds.Deleted);
+        db.PurgeTrashedFolder(parent.Key);
+
+        Assert.Null(db.GetMessage(first));
+        Assert.Null(db.GetMessage(second));
+        Assert.NotNull(db.GetMessage(kept));
+        var folders = new MailkeepServices(temp.Path).Database.ListLocalFolders();
+        Assert.DoesNotContain(folders, f => f.Key == parent.Key || f.Key == child.Key);
+        Assert.Contains(folders, f => f.Key == keep.Key);
     }
 
     [Fact]

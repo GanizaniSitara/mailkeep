@@ -302,7 +302,15 @@ internal sealed partial class MainForm
         var target = SelectedFolder();
         var name = target.Local?.Name ?? target.Archive?.Display;
         if (!target.CanDelete || name is null) return;
-        if (MessageBox.Show(this, $"Delete the folder {name}?", "Delete Folder",
+        var moveToTrash = target.Local is not null;
+        for (var ancestor = _localTree.SelectedNode?.Parent; moveToTrash && ancestor is not null; ancestor = ancestor.Parent)
+            if (ancestor.Tag is LocalFolder { Kind: LocalFolderKinds.Deleted }) moveToTrash = false;
+        var question = moveToTrash
+            ? $"Move {name}, including its messages and subfolders, to Deleted Items?"
+            : target.Local is not null
+                ? $"Permanently delete {name}, including its messages and subfolders? This cannot be undone."
+                : $"Delete the folder {name}?";
+        if (MessageBox.Show(this, question, "Delete Folder",
             MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
         if (!BeginFolderChange()) return;
         var deletedKey = FolderKey(_localTree.SelectedNode!);
@@ -310,6 +318,8 @@ internal sealed partial class MainForm
         var clock = System.Diagnostics.Stopwatch.StartNew();
         try
         {
+            if (moveToTrash && _localTree.SelectedNode?.Parent is { } formerParent)
+                _localTree.SelectedNode = formerParent;
             var pendingFiling = _filing;
             if (!pendingFiling.IsCompleted)
             {
@@ -325,8 +335,33 @@ internal sealed partial class MainForm
                 clock.Restart();
                 _status.Text = $"Deleting {name}…";
             }
+            if (moveToTrash && target.Local is { } folder)
+            {
+                var moved = await Task.Run(() => _services.Database.MoveLocalFolder(folder.Key, LocalFolderKinds.Deleted));
+                if (IsDisposed || Disposing) return;
+                TimingLog.Mark($"folder trash: store move {clock.ElapsedMilliseconds} ms");
+                if (moved == 0) throw new InvalidOperationException("The folder no longer exists.");
+                var node = _localTree.Nodes.Find("LocalFolder:" + folder.Key, true).FirstOrDefault();
+                var trash = _localTree.Nodes.Find("LocalFolder:" + LocalFolderKinds.Deleted, true).FirstOrDefault();
+                if (node is null || trash is null)
+                    await ReloadAccountsAsync();
+                else if (node.Parent != trash)
+                {
+                    ++_sidebarReloadGeneration;
+                    node.Remove();
+                    node.Tag = folder with { ParentKey = LocalFolderKinds.Deleted };
+                    var index = 0;
+                    while (index < trash.Nodes.Count && StringComparer.InvariantCulture.Compare(
+                        trash.Nodes[index].Tag is LocalFolder sibling ? sibling.Name : trash.Nodes[index].Text, folder.Name) <= 0)
+                        index++;
+                    trash.Nodes.Insert(index, node);
+                }
+                TimingLog.Mark($"folder trash: tree updated {clock.ElapsedMilliseconds} ms");
+                _status.Text = "Folder moved to Deleted Items";
+                return;
+            }
             if (target.Local is { } local)
-                await Task.Run(() => _services.Database.DeleteLocalFolder(local.Key));
+                await Task.Run(() => _services.Database.PurgeTrashedFolder(local.Key));
             else if (target.Archive is { } archived)
                 await Task.Run(() => _services.Database.DeleteArchiveFolder(MailContract.ArchiveSource, archived.Account, archived.ArchiveFolder));
             if (IsDisposed || Disposing) return;
@@ -336,7 +371,7 @@ internal sealed partial class MainForm
             _archiveUnreadCounts = null;
             TimingLog.Mark($"folder delete: saved {clock.ElapsedMilliseconds} ms");
             clock.Restart();
-            // Both commands remove a leaf. Keep the surviving nodes and select a
+            // Both commands remove one branch. Keep the surviving nodes and select a
             // neighbour before removing it; rebuilding the tree falls back to Inbox.
             {
                 ++_sidebarReloadGeneration;
@@ -345,7 +380,8 @@ internal sealed partial class MainForm
                 {
                     _expandedFolders.Remove(FolderKey(deletedNode));
                     if (_localTree.SelectedNode == deletedNode)
-                        _localTree.SelectedNode = deletedNode.NextNode ?? deletedNode.PrevNode ?? deletedNode.Parent;
+                        _localTree.SelectedNode = target.Local is not null ? deletedNode.Parent
+                            : deletedNode.NextNode ?? deletedNode.PrevNode ?? deletedNode.Parent;
                     deletedNode.Remove();
                 }
                 if (_ready) await RefreshFindFoldersAsync();
