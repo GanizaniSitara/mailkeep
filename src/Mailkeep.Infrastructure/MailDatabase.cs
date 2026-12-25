@@ -1760,6 +1760,58 @@ public sealed partial class MailDatabase
         FolderStorage.Flush();
     }
 
+    /// <summary>Permanently deletes a folder already in Deleted Items, with its subfolders, messages and
+    /// drafts. Refuses before removing anything if the tree is elsewhere or still shows imported mail.</summary>
+    public void PurgeTrashedFolder(string folderKey)
+    {
+        var folders = ListLocalFolders();
+        var byKey = folders.ToDictionary(folder => folder.Key);
+        if (!byKey.TryGetValue(folderKey, out var root)) throw new KeyNotFoundException("No such folder.");
+        var trashed = false;
+        for (var parent = root.ParentKey; parent is not null && !trashed; parent = byKey.GetValueOrDefault(parent)?.ParentKey)
+            trashed = parent == LocalFolderKinds.Deleted;
+        if (!trashed) throw new InvalidOperationException("Only a folder in Deleted Items can be permanently deleted with its contents.");
+
+        // Parents before children, so the reverse order empties the leaves first.
+        var tree = new List<LocalFolder> { root };
+        for (var i = 0; i < tree.Count; i++) tree.AddRange(folders.Where(folder => folder.ParentKey == tree[i].Key));
+
+        var messages = new List<long>();
+        var drafts = new List<string>();
+        using (var connection = Open())
+        {
+            foreach (var folder in tree)
+            {
+                if (folder.Kind != LocalFolderKinds.User)
+                    throw new InvalidOperationException("The standard folders cannot be deleted.");
+                if (folder is { Origin: MailContract.ArchiveSource, OriginKey: { } origin }
+                    && origin.Split('|', 2) is [var account, var path])
+                {
+                    using var imported = connection.CreateCommand();
+                    imported.CommandText = "SELECT COUNT(*) FROM messages WHERE source='archive' AND account=$account AND (folder=$folder OR substr(folder,1,length($prefix))=$prefix)";
+                    imported.Parameters.AddWithValue("$account", account);
+                    imported.Parameters.AddWithValue("$folder", path);
+                    imported.Parameters.AddWithValue("$prefix", path + "/");
+                    if (Convert.ToInt64(imported.ExecuteScalar()) > 0)
+                        throw new InvalidOperationException($"{folder.Name} holds imported mail, which cannot be deleted here.");
+                }
+                using var select = connection.CreateCommand();
+                select.CommandText = "SELECT id FROM messages WHERE source='live' AND folder=$key";
+                select.Parameters.AddWithValue("$key", folder.Key);
+                using (var reader = select.ExecuteReader())
+                    while (reader.Read()) messages.Add(reader.GetInt64(0));
+                using var draft = connection.CreateCommand();
+                draft.CommandText = "SELECT o.id FROM draft_folders f JOIN outgoing_messages o ON o.id=f.draft_id WHERE f.folder_key=$key AND o.status='draft'";
+                draft.Parameters.AddWithValue("$key", folder.Key);
+                using var draftReader = draft.ExecuteReader();
+                while (draftReader.Read()) drafts.Add(draftReader.GetString(0));
+            }
+        }
+        if (messages.Count > 0) DeleteMessagesLocally(messages, permanently: true);
+        foreach (var id in drafts) DeleteDraft(id);
+        for (var i = tree.Count - 1; i >= 0; i--) DeleteLocalFolder(tree[i].Key);
+    }
+
     /// <summary>Declares an imported folder that holds nothing yet, so one can be made before there is
     /// anything to put in it.</summary>
     public void CreateArchiveFolder(string source, string account, string folder)

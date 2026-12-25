@@ -103,6 +103,18 @@ internal static class FiledFolderDeleteSmoke
                     type.GetMethod("DropFolder", flags)!.Invoke(main, [Node(todos.Key), Node(empty.Key)]);
                     Wait(() => !Field<bool>("_folderChanging"));
                     VerifyPlacement(empty.Key, "restored");
+                    // Once to Deleted Items, once more from there: the second delete is permanent.
+                    for (var pass = 0; pass < 2; pass++)
+                    {
+                        tree.SelectedNode = Node(todos.Key);
+                        var parent = tree.SelectedNode.Parent;
+                        Confirm(Forms.Keys.Delete, true);
+                        Wait(() => !Field<bool>("_folderChanging"));
+                        Check(tree.SelectedNode == parent, "Delete did not select the parent folder");
+                    }
+                    var purged = new MailkeepServices(root).Database;
+                    Check(!purged.ListLocalFolders().Any(f => f.Key == todos.Key || f.Key == followup.Key), "Purged folders remain");
+                    Check(copies.Values.All(id => purged.GetMessage(id) is null), "Purged messages remain");
                     main.Close();
                     return;
 

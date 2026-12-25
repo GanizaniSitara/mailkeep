@@ -124,6 +124,36 @@ public sealed class FolderManagementTests
     }
 
     [Fact]
+    public void ATrashedFolderTreeIsPurgedWithItsMessagesAndNothingOutsideIt()
+    {
+        using var temp = new TempDir();
+        var services = new MailkeepServices(temp.Path);
+        services.Database.Initialize();
+        var db = services.Database;
+        var parent = db.CreateLocalFolder("Old", null);
+        var child = db.CreateLocalFolder("2015", parent.Key);
+        var keep = db.CreateLocalFolder("Keep", null);
+        long Add(string folder, string key) => db.Upsert(new MessageInput(MailContract.LiveSource, "local", folder, key,
+            null, 0, "Message " + key, "s@example.invalid", "S", ["r@example.invalid"], DateTimeOffset.UnixEpoch, 10, true, 0, "body", null, null));
+        var first = Add(parent.Key, "a");
+        var second = Add(child.Key, "b");
+        var kept = Add(keep.Key, "c");
+
+        Assert.Throws<InvalidOperationException>(() => db.PurgeTrashedFolder(parent.Key));
+        Assert.NotNull(db.GetMessage(first));
+
+        db.MoveLocalFolder(parent.Key, LocalFolderKinds.Deleted);
+        db.PurgeTrashedFolder(parent.Key);
+
+        Assert.Null(db.GetMessage(first));
+        Assert.Null(db.GetMessage(second));
+        Assert.NotNull(db.GetMessage(kept));
+        var folders = new MailkeepServices(temp.Path).Database.ListLocalFolders();
+        Assert.DoesNotContain(folders, f => f.Key == parent.Key || f.Key == child.Key);
+        Assert.Contains(folders, f => f.Key == keep.Key);
+    }
+
+    [Fact]
     public void AFolderThatStillHoldsSomethingIsNotDeleted()
     {
         using var temp = new TempDir();

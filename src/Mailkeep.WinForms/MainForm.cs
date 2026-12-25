@@ -2681,9 +2681,13 @@ internal sealed partial class MainForm : Form
             prompt = connected
                 ? $"Permanently delete {subject}? Connected messages will be deleted on the mail provider; Local Mail copies will be deleted only here. This cannot be undone."
                 : $"Permanently delete {subject} from Local Mail without moving to Deleted Items? This cannot be undone. The provider copy will remain untouched.";
-        else if (!connected)
+        // Folders moved to Deleted Items are part of it: deleting from them is final too.
+        var trash = _localTree.Nodes.Find("LocalFolder:" + LocalFolderKinds.Deleted, true)
+            .SelectMany(node => Walk(node.Nodes)).Select(node => node.Tag).OfType<LocalFolder>()
+            .Select(folder => folder.Key).Append(LocalFolderKinds.Deleted).ToHashSet();
+        if (!permanently && !connected)
         {
-            var permanent = chosen.Count(message => message.Folder == LocalFolderKinds.Deleted);
+            var permanent = chosen.Count(message => trash.Contains(message.Folder));
             if (permanent == chosen.Length)
                 prompt = $"Permanently delete {subject} from Local Mail Deleted Items? The provider copy will remain untouched.";
             else if (permanent > 0)
@@ -2699,13 +2703,19 @@ internal sealed partial class MainForm : Form
             RemoveRows(chosen.Select(message => message.Id));
             // Into Deleted Items is a move like any filing, so Ctrl+Z puts it back. Gone for good is not.
             var binned = permanently ? new Dictionary<long, string>()
-                : chosen.Where(message => message.Folder != LocalFolderKinds.Deleted).ToDictionary(message => message.Id, message => message.Folder);
+                : chosen.Where(message => !trash.Contains(message.Folder)).ToDictionary(message => message.Id, message => message.Folder);
             var undo = binned.Count > 0 ? new UndoableMove("Deleted Items",
                 () => binned.Count(pair => _services.Database.RestoreDeleted(pair.Key, pair.Value))) : null;
             if (undo is not null) PushUndo(undo);
             var ids = chosen.Select(message => message.Id).ToArray();
             var committed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            var deleting = Task.Run(() => _services.Database.DeleteMessagesLocally(ids, permanently, () => committed.TrySetResult()));
+            var final = chosen.Where(message => permanently || trash.Contains(message.Folder)).Select(message => message.Id).ToArray();
+            var deleting = Task.Run(() =>
+            {
+                var rest = ids.Except(final).ToArray();
+                if (final.Length > 0) _services.Database.DeleteMessagesLocally(final, true, rest.Length == 0 ? () => committed.TrySetResult() : null);
+                if (rest.Length > 0) _services.Database.DeleteMessagesLocally(rest, false, () => committed.TrySetResult());
+            });
             TrackFiling(deleting, Task.WhenAny(deleting, committed.Task));
             try { await deleting; }
             catch (Exception error)
