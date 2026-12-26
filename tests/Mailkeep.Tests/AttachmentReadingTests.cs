@@ -30,6 +30,17 @@ public sealed class AttachmentReadingTests : IDisposable
     [InlineData("image.iso")]
     [InlineData("note.one")]
     [InlineData("picture.exe.pdf")]
+    [InlineData("macro.docm")]
+    [InlineData("macro.dotm")]
+    [InlineData("macro.xlsm")]
+    [InlineData("macro.xltm")]
+    [InlineData("macro.xlsb")]
+    [InlineData("macro.pptm")]
+    [InlineData("macro.potm")]
+    [InlineData("macro.ppsm")]
+    [InlineData("macro.ppam")]
+    [InlineData("macro.sldm")]
+    [InlineData("invoice.pdf.docm")]
     [InlineData("invoice\u202Efdp.txt")]
     public void UnsafeNamesAreBlockedBeforeShellLaunch(string name)
     {
@@ -42,6 +53,9 @@ public sealed class AttachmentReadingTests : IDisposable
         Assert.Equal("invoicefdp.exe", AttachmentSafety.DisplayName("invoice\u202Efdp.exe"));
         AttachmentSafety.EnsureCanOpen("report.v2.pdf");
         AttachmentSafety.EnsureCanOpen("family.photo.jpg");
+        AttachmentSafety.EnsureCanOpen("report.docx");
+        AttachmentSafety.EnsureCanOpen("budget.xlsx");
+        AttachmentSafety.EnsureCanOpen("slides.pptx");
     }
 
     [Theory]
