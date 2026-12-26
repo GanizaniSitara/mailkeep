@@ -45,4 +45,43 @@ public sealed class SendFailureNoticeTests
         }
         finally { File.Delete(root); }
     }
+
+    [Fact]
+    public async Task UncertainFailureSaysItMayAlreadyHaveBeenSentAndWarnsAgainstResending()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "mailkeep-send-notice-" + Guid.NewGuid());
+        Directory.CreateDirectory(root);
+        try
+        {
+            var notice = await SendFailureNotice.CreateAsync(root,
+                [new SendResult("first", false, "The connection failed while the message was being transmitted.", MayHaveBeenSent: true)]);
+            Assert.Contains("may already have been sent", notice.Message);
+            Assert.Contains("Mark as sent", notice.Message);
+            Assert.Contains("Return to Outbox", notice.Message);
+            Assert.DoesNotContain("Try Send/Receive again later", notice.Message);
+            Assert.DoesNotContain("could not be sent", notice.Message);
+            Assert.True(notice.LogWritten);
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    [Fact]
+    public async Task MixedFailuresKeepTheDefiniteOnesInOutboxAndFlagTheUncertainOnes()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "mailkeep-send-notice-" + Guid.NewGuid());
+        Directory.CreateDirectory(root);
+        try
+        {
+            var notice = await SendFailureNotice.CreateAsync(root,
+            [
+                new SendResult("first", false, "535 Authentication failed"),
+                new SendResult("second", false, "connection dropped", MayHaveBeenSent: true)
+            ]);
+            Assert.Contains("2 messages could not be sent; 1 of them may already have been sent", notice.Message);
+            Assert.Contains("The rest are still in Outbox", notice.Message);
+            Assert.Contains("Mark as sent", notice.Message);
+            Assert.DoesNotContain("Try Send/Receive again later", notice.Message);
+        }
+        finally { Directory.Delete(root, true); }
+    }
 }
