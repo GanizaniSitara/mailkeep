@@ -18,12 +18,27 @@ internal sealed record SendFailureNotice(string Message, string LogPath, bool Lo
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
 
-        var message = failures.Count == 1
-            ? "1 message could not be sent.\n\nThe message is still in Outbox."
-            : $"{failures.Count} messages could not be sent.\n\nThey are still in Outbox.";
-        message += "\nTry Send/Receive again later.\n\n" + (written
+        var uncertain = failures.Count(result => result.MayHaveBeenSent);
+        string message;
+        if (uncertain == 0)
+        {
+            message = failures.Count == 1
+                ? "1 message could not be sent.\n\nThe message is still in Outbox."
+                : $"{failures.Count} messages could not be sent.\n\nThey are still in Outbox.";
+            message += "\nTry Send/Receive again later.\n\n";
+        }
+        else
+        {
+            message = uncertain == failures.Count
+                ? failures.Count == 1
+                    ? "1 message may already have been sent."
+                    : $"{failures.Count} messages may already have been sent."
+                : $"{failures.Count} messages could not be sent; {uncertain} of them may already have been sent.\n\nThe rest are still in Outbox.";
+            message += "\n\nDo not send again until each uncertain message is reviewed in the Outbox: Mark as sent, or Return to Outbox (which may send a duplicate).\n\n";
+        }
+        message += written
             ? "Technical details have been saved to:\n" + logPath
-            : "Technical details could not be written to the error log.");
+            : "Technical details could not be written to the error log.";
         return new(message, logPath, written);
     }
 }

@@ -34,6 +34,23 @@ public sealed partial class MailDatabase
         return new FileStream(Path.Combine(directory, key + ".lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
     }
 
+    /// <summary>Records a send whose delivery outcome is unknown. The row stays in 'sending' — never
+    /// back in the automatic retry path — and is aged past UncertainSendAge at once so the stale-send
+    /// review surfaces it immediately for an explicit Mark as sent / Return to Outbox decision.</summary>
+    internal void MarkOutgoingUncertain(string id, string error)
+    {
+        using var connection = Open(flushFolders: false);
+        using var command = connection.CreateCommand();
+        command.CommandText = """
+            UPDATE outgoing_messages SET updated_at=$stamp,last_error=$error
+            WHERE id=$id AND status='sending'
+            """;
+        command.Parameters.AddWithValue("$id", id);
+        command.Parameters.AddWithValue("$error", error);
+        command.Parameters.AddWithValue("$stamp", DateTimeOffset.UtcNow.Subtract(UncertainSendAge).UtcDateTime.ToString("O"));
+        if (command.ExecuteNonQuery() != 1) throw new InvalidOperationException("Outgoing message was not claimed for sending.");
+    }
+
     /// <summary>An explicit user decision only. A live sender owns this lease and cannot be requeued.</summary>
     public OutgoingMessage RecoverStaleSending(string id, bool markAsSent)
     {

@@ -6,7 +6,7 @@ using MimeKit;
 
 namespace Mailkeep.Infrastructure;
 
-public sealed record SendResult(string Id, bool Ok, string? Error);
+public sealed record SendResult(string Id, bool Ok, string? Error, bool MayHaveBeenSent = false);
 
 public interface IOutgoingTransport
 {
@@ -31,7 +31,17 @@ public sealed class SmtpOutgoingTransport : IOutgoingTransport
             {
                 using var slot = await AcquireSlotAsync(identity, cancellationToken);
                 using var client = await ConnectAsync(identity, cancellationToken);
-                await client.SendAsync(message, cancellationToken);
+                try
+                {
+                    await client.SendAsync(message, cancellationToken);
+                }
+                catch (Exception error) when (error is not SmtpCommandException)
+                {
+                    // A server reply is a definite outcome and keeps its own handling below. Anything
+                    // else once transmission has begun — a dropped connection, a timeout, a cancel —
+                    // leaves delivery unknown: the message may already be with the recipient.
+                    throw new UncertainSendException("The connection failed while the message was being transmitted.", error);
+                }
                 // SMTP has accepted the message. A failed QUIT must never cause another delivery.
                 try { await client.DisconnectAsync(true, cancellationToken); }
                 catch (Exception) { }
@@ -267,6 +277,15 @@ public sealed class MailSendService
             using (var stream = _blobs.OpenRead(outgoing.RawPath))
                 message = await MimeMessage.LoadAsync(stream, cancellationToken);
             await _transport.SendAsync(identity, message, cancellationToken);
+        }
+        catch (UncertainSendException exception)
+        {
+            message?.Dispose();
+            // Delivery is unknown, so the row must not go back to the Outbox for an automatic retry:
+            // it stays claimed and is surfaced for an explicit review decision instead.
+            var error = exception.Message + " It may already have been sent; review it in the Outbox before sending it again.";
+            _database.MarkOutgoingUncertain(outgoing.Id, error);
+            return new SendResult(outgoing.Id, false, error, MayHaveBeenSent: true);
         }
         catch (Exception exception)
         {
