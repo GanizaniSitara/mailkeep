@@ -31,6 +31,21 @@ public static class AttachmentSafety
         return name;
     }
 
+    /// <summary>A destination path that never replaces an existing file: the name itself when free,
+    /// otherwise "name (2).ext", "name (3).ext" and so on, matching the names the message shows.</summary>
+    public static string UniqueSavePath(string folder, string name)
+    {
+        var candidate = Path.Combine(folder, name);
+        if (!File.Exists(candidate)) return candidate;
+        var stem = Path.GetFileNameWithoutExtension(name);
+        var extension = Path.GetExtension(name);
+        for (var n = 2; ; n++)
+        {
+            candidate = Path.Combine(folder, $"{stem} ({n}){extension}");
+            if (!File.Exists(candidate)) return candidate;
+        }
+    }
+
     public static void EnsureCanOpen(string path)
     {
         var name = Path.GetFileName(path).TrimEnd(' ', '.');
