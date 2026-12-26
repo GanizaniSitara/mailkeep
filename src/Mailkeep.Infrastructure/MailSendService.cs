@@ -35,11 +35,12 @@ public sealed class SmtpOutgoingTransport : IOutgoingTransport
                 {
                     await client.SendAsync(message, cancellationToken);
                 }
-                catch (Exception error) when (error is not SmtpCommandException)
+                catch (Exception error) when (!IsRejection(error))
                 {
-                    // A server reply is a definite outcome and keeps its own handling below. Anything
-                    // else once transmission has begun — a dropped connection, a timeout, a cancel —
-                    // leaves delivery unknown: the message may already be with the recipient.
+                    // A server refusal is a definite outcome and keeps its own handling below. Anything
+                    // else once transmission has begun — a dropped connection, a timeout, a cancel, an
+                    // unintelligible answer to the message data — leaves delivery unknown: the message
+                    // may already be with the recipient.
                     throw new UncertainSendException("The connection failed while the message was being transmitted.", error);
                 }
                 // SMTP has accepted the message. A failed QUIT must never cause another delivery.
@@ -54,6 +55,16 @@ public sealed class SmtpOutgoingTransport : IOutgoingTransport
             }
         }
     }
+
+    /// <summary>Whether the server clearly did not take the message. A 4xx or 5xx reply at any stage is
+    /// a refusal. Any other unexpected reply to the message data itself does not say either way.</summary>
+    private static bool IsRejection(Exception error) => error switch
+    {
+        MailKit.ServiceNotAuthenticatedException => true,
+        SmtpCommandException command => command.ErrorCode != SmtpErrorCode.MessageNotAccepted
+            || (int)command.StatusCode is >= 400 and < 600,
+        _ => false
+    };
 
     public async Task VerifyAsync(SendingIdentity identity, CancellationToken cancellationToken = default)
     {

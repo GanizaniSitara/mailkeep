@@ -3,6 +3,7 @@ using System.Net.Sockets;
 using System.Text;
 using Mailkeep.Core;
 using Mailkeep.Infrastructure;
+using MailKit.Net.Smtp;
 using MimeKit;
 
 namespace Mailkeep.Tests;
@@ -46,6 +47,48 @@ public sealed class SmtpTransportFailureTests
             using var message = Message();
             var error = await Assert.ThrowsAsync<UncertainSendException>(() => transport.SendAsync(Identity(port), message));
             Assert.Contains("transmitted", error.Message);
+            await serving;
+        }
+        finally { server.Stop(); }
+    }
+
+    // The reply to the message data decides whether the message can be called not sent.
+    [Theory]
+    [InlineData("451 4.3.0 try later", false)]
+    [InlineData("554 5.6.0 rejected", false)]
+    [InlineData("251 forwarded elsewhere", true)]
+    [InlineData("354 still waiting", true)]
+    public async Task OnlyAnAmbiguousReplyToTheMessageDataIsUncertain(string reply, bool uncertain)
+    {
+        using var server = new TcpListener(IPAddress.Loopback, 0);
+        server.Start();
+        var port = ((IPEndPoint)server.LocalEndpoint).Port;
+        var serving = Task.Run(async () =>
+        {
+            using var client = await server.AcceptTcpClientAsync();
+            var stream = client.GetStream();
+            await WriteAsync(stream, "220 fixture ESMTP\r\n");
+            await ReadLineAsync(stream); // EHLO
+            await WriteAsync(stream, "250-fixture\r\n250-AUTH PLAIN\r\n250 OK\r\n");
+            await ReadLineAsync(stream); // AUTH PLAIN ...
+            await WriteAsync(stream, "235 Accepted\r\n");
+            await ReadLineAsync(stream); // MAIL FROM
+            await WriteAsync(stream, "250 OK\r\n");
+            await ReadLineAsync(stream); // RCPT TO
+            await WriteAsync(stream, "250 OK\r\n");
+            await ReadLineAsync(stream); // DATA
+            await WriteAsync(stream, "354 go ahead\r\n");
+            string line;
+            do line = (await ReadLineAsync(stream)).TrimEnd('\r'); while (line != ".");
+            await WriteAsync(stream, reply + "\r\n");
+        });
+        try
+        {
+            var transport = new SmtpOutgoingTransport(new OAuthClient());
+            using var message = Message();
+            var error = await Record.ExceptionAsync(() => transport.SendAsync(Identity(port), message));
+            if (uncertain) Assert.IsType<UncertainSendException>(error);
+            else Assert.IsType<SmtpCommandException>(error);
             await serving;
         }
         finally { server.Stop(); }
