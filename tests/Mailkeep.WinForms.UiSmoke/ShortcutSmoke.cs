@@ -4,6 +4,7 @@ using System.Net.Sockets;
 using System.Reflection;
 using Mailkeep.Core;
 using Mailkeep.Infrastructure;
+using Microsoft.Data.Sqlite;
 using Forms = System.Windows.Forms;
 
 /// <summary>OE shortcuts on a disposable store: real compose actions, HTML accelerator events, list
@@ -185,7 +186,13 @@ internal static class ShortcutSmoke
                 open.GetAwaiter().GetResult();
                 var editor = Forms.Application.OpenForms.Cast<Forms.Form>().Single(form => form.GetType() == composeType);
                 Wait(() => (bool)Get(Get(editor, "_editor")!, "_ready")!, "send editor not ready");
-                var finish = (Task)composeType.GetMethod("FinishAsync", Flags)!.Invoke(editor, [true])!;
+                Task Send() => (Task)composeType.GetMethod("FinishAsync", Flags)!.Invoke(editor, [true])!;
+                var finish = SendWithHeldWriter(services, toSend, (Forms.ToolStripStatusLabel)Get(main, "_status")!, Send, () =>
+                {
+                    Check(!editor.IsDisposed && list.SelectedIndices.Count == 1
+                        && Rows()[list.SelectedIndices[0]] is OutgoingMessage selected && selected.Id == toSend.Id
+                        && body.Visible && body.Text == toSend.BodyText, "draft selection or preview lost before queue commit");
+                });
                 Wait(() => editor.IsDisposed && awaitingAcceptance.Task.IsCompleted, "saved draft did not reach held SMTP");
                 finish.GetAwaiter().GetResult();
                 Check(services.Database.GetOutgoing(toSend.Id)!.Status == OutgoingStates.Sending, "missing durable send claim");
@@ -527,6 +534,62 @@ internal static class ShortcutSmoke
                 Wait(() => actual is not null, "shortcut did not open compose");
                 Check(actual!.StartsWith(prefix), "shortcut opened wrong compose: " + actual);
             }
+        }
+    }
+
+    private static Task SendWithHeldWriter(MailkeepServices services, OutgoingMessage draft,
+        Forms.ToolStripStatusLabel status, Func<Task> send, Action checkPreview)
+    {
+        using var ready = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        Task? writer = null;
+        void HoldQueueWrite(object? sender, EventArgs args)
+        {
+            if (status.Text != "Placing the message in the Outbox…" || writer is not null) return;
+            // The draft save has completed and the Outbox write is about to begin.
+            // A separate connection owns the lock so a UI stall cannot strand the fixture.
+            writer = Task.Run(() =>
+            {
+                using var db = new SqliteConnection($"Data Source={services.Paths.DatabasePath};Pooling=False");
+                db.Open();
+                using var held = db.BeginTransaction(deferred: false);
+                using var query = db.CreateCommand();
+                query.Transaction = held;
+                query.CommandText = "SELECT updated_at FROM outgoing_messages WHERE id=$id AND status='draft'";
+                query.Parameters.AddWithValue("$id", draft.Id);
+                var savedAt = (string?)query.ExecuteScalar();
+                Check(savedAt is not null && DateTimeOffset.Parse(savedAt) > draft.UpdatedAt,
+                    "writer must hold queueing after the draft save");
+                ready.Set();
+                if (!release.Wait(TimeSpan.FromSeconds(8)))
+                {
+                    Console.Error.WriteLine("UI did not complete its heartbeat before the Outbox writer timed out");
+                    throw new TimeoutException("UI stalled during the held Outbox write");
+                }
+            });
+            Check(ready.Wait(TimeSpan.FromSeconds(8)), "fixture writer did not acquire the database");
+        }
+
+        status.TextChanged += HoldQueueWrite;
+        try
+        {
+            var finish = send();
+            Wait(() => ready.IsSet, "Send did not start queueing");
+            var ticks = 0;
+            using var heartbeat = new Forms.Timer { Interval = 50 };
+            heartbeat.Tick += (_, _) => ticks++;
+            heartbeat.Start();
+            Wait(() => ticks >= 3, "no UI heartbeat during the Outbox write");
+            checkPreview();
+            Check(!finish.IsCompleted, "Send finished before the held writer released");
+            Console.WriteLine("UI heartbeat, selected draft and reading pane verified during held Outbox write");
+            return finish;
+        }
+        finally
+        {
+            status.TextChanged -= HoldQueueWrite;
+            release.Set();
+            writer?.GetAwaiter().GetResult();
         }
     }
 
