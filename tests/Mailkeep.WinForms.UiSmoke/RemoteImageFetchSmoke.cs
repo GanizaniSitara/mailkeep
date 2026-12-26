@@ -7,6 +7,7 @@ internal static class RemoteImageFetchSmoke
 {
     public static async Task Run(string app)
     {
+        AppContext.SetSwitch("Mailkeep.AllowLoopbackImageFixtures", true);
         using var server = new TcpListener(IPAddress.Loopback, 0);
         server.Start();
         var origin = "http://127.0.0.1:" + ((IPEndPoint)server.LocalEndpoint).Port;

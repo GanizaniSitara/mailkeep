@@ -3907,7 +3907,9 @@ internal sealed partial class MainForm : Form
     {
         var notice = await SendFailureNotice.CreateAsync(_services.Paths.Root, failures);
         if (IsDisposed || Disposing) return;
-        _status.Text = failures.Count == 1 ? "Message not sent; kept in Outbox" : $"{failures.Count} messages not sent; kept in Outbox";
+        _status.Text = failures.All(result => result.MayHaveBeenSent)
+            ? (failures.Count == 1 ? "Message may already have been sent; review needed" : $"{failures.Count} messages may already have been sent; review needed")
+            : (failures.Count == 1 ? "Message not sent; kept in Outbox" : $"{failures.Count} messages not sent; kept in Outbox");
         MessageBox.Show(this, notice.Message, "Could not send mail", MessageBoxButtons.OK, MessageBoxIcon.Warning);
     }
 

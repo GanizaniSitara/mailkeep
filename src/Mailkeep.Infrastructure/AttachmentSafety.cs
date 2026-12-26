@@ -11,7 +11,8 @@ public static class AttachmentSafety
         "reg", "inf", "ins", "msp", "mst", "application", "appref-ms", "appinstaller", "msix",
         "msixbundle", "appx", "appxbundle", "gadget", "jar", "scf", "sct", "url", "website",
         "search-ms", "searchconnector-ms", "library-ms", "settingcontent-ms", "diagcab", "hlp", "chm",
-        "vhd", "vhdx", "img", "dll", "xll", "xlam", "docm", "dotm", "xlsm", "xltm", "pptm", "potm", "ppsm", "py", "pyw"
+        "vhd", "vhdx", "img", "dll", "xll", "xlam", "py", "pyw",
+        "docm", "dotm", "xlsm", "xltm", "xlsb", "pptm", "potm", "ppsm", "ppam", "sldm"
     };
 
     private static bool IsBidiControl(char c) =>
@@ -28,6 +29,21 @@ public static class AttachmentSafety
         if (System.Text.RegularExpressions.Regex.IsMatch(name, @"^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)",
             System.Text.RegularExpressions.RegexOptions.IgnoreCase)) name = "_" + name;
         return name;
+    }
+
+    /// <summary>A destination path that never replaces an existing file: the name itself when free,
+    /// otherwise "name (2).ext", "name (3).ext" and so on, matching the names the message shows.</summary>
+    public static string UniqueSavePath(string folder, string name)
+    {
+        var candidate = Path.Combine(folder, name);
+        if (!Path.Exists(candidate)) return candidate;
+        var stem = Path.GetFileNameWithoutExtension(name);
+        var extension = Path.GetExtension(name);
+        for (var n = 2; ; n++)
+        {
+            candidate = Path.Combine(folder, $"{stem} ({n}){extension}");
+            if (!Path.Exists(candidate)) return candidate;
+        }
     }
 
     public static void EnsureCanOpen(string path)

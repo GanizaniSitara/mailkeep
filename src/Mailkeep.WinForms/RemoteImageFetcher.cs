@@ -10,7 +10,13 @@ namespace Mailkeep.WinForms;
 /// reader allowed are fetched; anything else stays blocked by the page's own policy.</summary>
 internal static class RemoteImageFetcher
 {
-    private static readonly HttpClient Client = new(new HttpClientHandler { AllowAutoRedirect = false })
+    private static readonly HttpClient Client = new(new SocketsHttpHandler
+    {
+        AllowAutoRedirect = false,
+        UseProxy = false, // A proxy could resolve the origin again after address validation.
+        UseCookies = false,
+        ConnectCallback = RemoteImageConnection.ConnectAsync
+    })
     {
         Timeout = TimeSpan.FromSeconds(12)
     };

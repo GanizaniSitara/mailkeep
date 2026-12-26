@@ -66,6 +66,43 @@ public sealed class OutgoingRecoveryTests : IDisposable
     }
 
     [Fact]
+    public async Task FailureAfterTransmissionBeganIsHeldForReviewAndNeverAutomaticallyResent()
+    {
+        var id = await Queued();
+        transport.FailWith = new UncertainSendException("The connection failed while the message was being transmitted.", new IOException("reset"));
+        var result = Assert.Single(await send.SendQueuedAsync([id]));
+        Assert.False(result.Ok);
+        Assert.True(result.MayHaveBeenSent);
+        Assert.Contains("may already have been sent", result.Error);
+        Assert.Equal(1, transport.Calls);
+        // Not back in the Outbox: no automatic retry, now or on the next Send/Receive.
+        Assert.Equal(OutgoingStates.Sending, services.Database.GetOutgoing(id)!.Status);
+        Assert.Empty(await send.SendPendingAsync());
+        Assert.False(Assert.Single(await send.SendQueuedAsync([id])).Ok);
+        Assert.Equal(1, transport.Calls);
+        // Surfaced at once for an explicit decision, under the standing uncertain-send warning.
+        Assert.Equal(id, Assert.Single(services.Database.ListStaleSending()).Id);
+        Assert.Contains("may or may not", Assert.Single(services.Database.ListOutbox()).LastError);
+        // The explicit decisions still work: returned to the Outbox, it sends only when asked.
+        Assert.Equal(OutgoingStates.Outbox, services.Database.RecoverStaleSending(id, markAsSent: false).Status);
+        transport.FailWith = null;
+        Assert.True(Assert.Single(await send.SendQueuedAsync([id])).Ok);
+        Assert.Equal(2, transport.Calls);
+    }
+
+    [Fact]
+    public async Task FailureBeforeTransmissionStillReturnsToTheOutboxForRetry()
+    {
+        var id = await Queued();
+        transport.FailWith = new IOException("connect refused");
+        var result = Assert.Single(await send.SendQueuedAsync([id]));
+        Assert.False(result.Ok);
+        Assert.False(result.MayHaveBeenSent);
+        Assert.Equal(OutgoingStates.Outbox, services.Database.GetOutgoing(id)!.Status);
+        Assert.Empty(services.Database.ListStaleSending());
+    }
+
+    [Fact]
     public async Task RecoveryCannotRequeueAnActiveSenderEvenWhenItsTimestampIsOld()
     {
         var id = await Queued(); transport.Hold = true;
@@ -84,6 +121,7 @@ public sealed class OutgoingRecoveryTests : IDisposable
     {
         public int Calls;
         public bool Hold;
+        public Exception? FailWith;
         public TaskCompletionSource Started = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource Release = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public Task VerifyAsync(SendingIdentity identity, CancellationToken cancellationToken = default) => Task.CompletedTask;
@@ -91,6 +129,7 @@ public sealed class OutgoingRecoveryTests : IDisposable
         {
             Calls++; Started.TrySetResult();
             if (Hold) await Release.Task.WaitAsync(cancellationToken);
+            if (FailWith is not null) throw FailWith;
         }
     }
     public void Dispose() { SqliteConnection.ClearAllPools(); Directory.Delete(root, true); }
