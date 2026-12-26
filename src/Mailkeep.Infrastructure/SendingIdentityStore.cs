@@ -123,7 +123,7 @@ public sealed class SendingIdentityStore
     {
         var chosen = identities.FirstOrDefault(identity => identity.IsDefault) ?? identities.FirstOrDefault();
         return chosen is null ? identities
-            : identities.Select(identity => identity with { IsDefault = identity.Id.Equals(chosen.Id, StringComparison.OrdinalIgnoreCase) }).ToArray()
+            : identities.Select(identity => identity with { IsDefault = ReferenceEquals(identity, chosen) }).ToArray();
     }
 
     private sealed record Envelope([property: JsonPropertyName("version")] int Version,

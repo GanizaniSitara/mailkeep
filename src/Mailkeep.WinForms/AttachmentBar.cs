@@ -139,7 +139,9 @@ internal sealed class AttachmentBar : UserControl
                 await Task.Run(() =>
                 {
                     var path = extract(file.Index);
-                    File.Copy(path, Path.Combine(folder, file.Name), overwrite: true);
+                    // Never replace a file that is already there: an attachment must not destroy
+                    // unrelated user data that happens to share its name.
+                    File.Copy(path, AttachmentSafety.UniqueSavePath(folder, file.Name));
                 });
             }
         }

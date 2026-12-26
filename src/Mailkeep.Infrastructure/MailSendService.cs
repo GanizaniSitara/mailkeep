@@ -1,3 +1,4 @@
+using System.Net;
 using Mailkeep.Core;
 using MailKit.Net.Smtp;
 using MailKit.Security;
@@ -5,7 +6,7 @@ using MimeKit;
 
 namespace Mailkeep.Infrastructure;
 
-public sealed record SendResult(string Id, bool Ok, string? Error);
+public sealed record SendResult(string Id, bool Ok, string? Error, bool MayHaveBeenSent = false);
 
 public interface IOutgoingTransport
 {
@@ -30,7 +31,17 @@ public sealed class SmtpOutgoingTransport : IOutgoingTransport
             {
                 using var slot = await AcquireSlotAsync(identity, cancellationToken);
                 using var client = await ConnectAsync(identity, cancellationToken);
-                await client.SendAsync(message, cancellationToken);
+                try
+                {
+                    await client.SendAsync(message, cancellationToken);
+                }
+                catch (Exception error) when (error is not SmtpCommandException)
+                {
+                    // A server reply is a definite outcome and keeps its own handling below. Anything
+                    // else once transmission has begun — a dropped connection, a timeout, a cancel —
+                    // leaves delivery unknown: the message may already be with the recipient.
+                    throw new UncertainSendException("The connection failed while the message was being transmitted.", error);
+                }
                 // SMTP has accepted the message. A failed QUIT must never cause another delivery.
                 try { await client.DisconnectAsync(true, cancellationToken); }
                 catch (Exception) { }
@@ -70,10 +81,19 @@ public sealed class SmtpOutgoingTransport : IOutgoingTransport
     private async Task<SmtpClient> ConnectAsync(SendingIdentity identity, CancellationToken cancellationToken)
     {
         var outgoing = identity.Smtp;
+        // 'none' transmits the credential in the clear, so only a loopback host (a local fixture
+        // or relay) may ever be authenticated over it; every other host needs an encrypted mode.
+        if (outgoing.Security == MailSecurityModes.None && !IsLoopback(outgoing.Host))
+            throw new InvalidOperationException("SMTP security mode 'none' sends the password unencrypted, so Mailkeep allows it only on a loopback host (localhost, 127.0.0.1, ::1). Choose SSL on connect or STARTTLS.");
         var client = new SmtpClient();
         try
         {
-            await client.ConnectAsync(outgoing.Host, outgoing.Port, Security(outgoing.Security), cancellationToken);
+            // Keep plaintext loopback aliases on the loopback interface without a DNS lookup.
+            var host = outgoing.Security == MailSecurityModes.None && !IPAddress.TryParse(outgoing.Host, out _)
+                ? IPAddress.Loopback.ToString() : outgoing.Host;
+            await client.ConnectAsync(host, outgoing.Port, Security(outgoing.Security), cancellationToken);
+            if (!client.IsSecure && !(IPAddress.TryParse(host, out var peer) && IPAddress.IsLoopback(peer)))
+                throw new InvalidOperationException("The SMTP server did not negotiate encryption. Authentication was refused.");
             if (identity.OAuth is not null)
                 await client.AuthenticateAsync(new SaslMechanismOAuth2(identity.EffectiveUsername,
                     await _oauth.AccessTokenAsync(identity, cancellationToken)), cancellationToken);
@@ -87,6 +107,13 @@ public sealed class SmtpOutgoingTransport : IOutgoingTransport
             client.Dispose();
             throw;
         }
+    }
+
+    internal static bool IsLoopback(string host)
+    {
+        if (host.Equals("localhost", StringComparison.OrdinalIgnoreCase)
+            || host.EndsWith(".localhost", StringComparison.OrdinalIgnoreCase)) return true;
+        return IPAddress.TryParse(host, out var address) && IPAddress.IsLoopback(address);
     }
 
     private static SecureSocketOptions Security(string value) => value switch
@@ -255,6 +282,15 @@ public sealed class MailSendService
             using (var stream = _blobs.OpenRead(outgoing.RawPath))
                 message = await MimeMessage.LoadAsync(stream, cancellationToken);
             await _transport.SendAsync(identity, message, cancellationToken);
+        }
+        catch (UncertainSendException exception)
+        {
+            message?.Dispose();
+            // Delivery is unknown, so the row must not go back to the Outbox for an automatic retry:
+            // it stays claimed and is surfaced for an explicit review decision instead.
+            var error = exception.Message + " It may already have been sent; review it in the Outbox before sending it again.";
+            _database.MarkOutgoingUncertain(outgoing.Id, error);
+            return new SendResult(outgoing.Id, false, error, MayHaveBeenSent: true);
         }
         catch (Exception exception)
         {

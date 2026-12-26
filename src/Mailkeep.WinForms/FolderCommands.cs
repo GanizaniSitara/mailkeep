@@ -303,8 +303,11 @@ internal sealed partial class MainForm
         var name = target.Local?.Name ?? target.Archive?.Display;
         if (!target.CanDelete || name is null) return;
         var moveToTrash = target.Local is not null;
+        // The primary import merges its own Deleted Items into the same tree node, which retags it as a
+        // MailFolder standing for the local folder; recognize that too, or deletes beneath the trash are
+        // offered as a move into it instead of a permanent delete.
         for (var ancestor = _localTree.SelectedNode?.Parent; moveToTrash && ancestor is not null; ancestor = ancestor.Parent)
-            if (ancestor.Tag is LocalFolder { Kind: LocalFolderKinds.Deleted }) moveToTrash = false;
+            if (ancestor.Tag is LocalFolder { Kind: LocalFolderKinds.Deleted } or MailFolder { LocalKey: LocalFolderKinds.Deleted }) moveToTrash = false;
         var question = moveToTrash
             ? $"Move {name}, including its messages and subfolders, to Deleted Items?"
             : target.Local is not null
