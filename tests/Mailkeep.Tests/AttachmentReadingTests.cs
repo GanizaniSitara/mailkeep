@@ -67,6 +67,18 @@ public sealed class AttachmentReadingTests : IDisposable
         AttachmentSafety.EnsureCanOpen("slides.pptx");
     }
 
+    [Theory]
+    [InlineData("data:image/png;base64,AA==", ".png")]
+    [InlineData("data:IMAGE/JPEG;base64,AA==", ".jpg")]
+    [InlineData("data:image/webp,x", ".webp")]
+    [InlineData("data:image/svg+xml;base64,AA==", null)]
+    [InlineData("data:image/svg+xml,%3Csvg%3E", null)]
+    [InlineData("data:text/html,x", null)]
+    [InlineData("data:,x", null)]
+    [InlineData("https://example.invalid/a.png", null)]
+    public void OnlyRasterDataPicturesCanBeSaved(string address, string? extension)
+        => Assert.Equal(extension, AttachmentSafety.DataPictureExtension(address));
+
     [Fact]
     public void SaveAllNamesNeverOverwriteAnExistingFile()
     {

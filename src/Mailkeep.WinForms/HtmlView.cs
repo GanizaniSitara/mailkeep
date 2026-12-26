@@ -1,3 +1,4 @@
+using Mailkeep.Infrastructure;
 using Microsoft.Web.WebView2.Core;
 
 namespace Mailkeep.WinForms;
@@ -231,15 +232,10 @@ internal sealed class HtmlView : Control
         {
             var comma = dataUri.IndexOf(',');
             var header = dataUri[5..comma];
-            var type = header.Split(';')[0].ToLowerInvariant();
+            if (AttachmentSafety.DataPictureExtension(dataUri) is not { } extension) return;
             var bytes = header.EndsWith(";base64", StringComparison.OrdinalIgnoreCase)
                 ? Convert.FromBase64String(dataUri[(comma + 1)..])
                 : System.Text.Encoding.UTF8.GetBytes(Uri.UnescapeDataString(dataUri[(comma + 1)..]));
-            var extension = type switch
-            {
-                "image/jpeg" or "image/jpg" => ".jpg", "image/png" => ".png", "image/gif" => ".gif", "image/bmp" => ".bmp",
-                "image/webp" => ".webp", "image/svg+xml" => ".svg", _ => ".img"
-            };
             using var dialog = new SaveFileDialog
             {
                 Title = "Save Picture As", FileName = "picture" + extension, DefaultExt = extension,
@@ -289,6 +285,8 @@ internal sealed class HtmlView : Control
             var position = 0;
             for (var i = args.MenuItems.Count - 1; i >= 0; i--)
                 if (args.MenuItems[i].Name == "saveImageAs") { args.MenuItems.RemoveAt(i); position = i; }
+            // No save entry at all for SVG and other non-raster data.
+            if (AttachmentSafety.DataPictureExtension(source) is null) return;
             var save = core.Environment.CreateContextMenuItem("Save Picture As…", null, CoreWebView2ContextMenuItemKind.Command);
             save.CustomItemSelected += (_, _) => BeginInvoke(() => SavePicture(source));
             args.MenuItems.Insert(position, save);

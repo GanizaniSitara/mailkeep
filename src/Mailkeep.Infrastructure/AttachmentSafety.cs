@@ -47,6 +47,26 @@ public static class AttachmentSafety
         }
     }
 
+    /// <summary>The file extension a picture from a message may be saved under, or null for anything that
+    /// is not a plain raster picture. SVG is a document that runs script when opened, so it has none.</summary>
+    public static string? PictureExtension(string mediaType) => mediaType.ToLowerInvariant() switch
+    {
+        "image/jpeg" or "image/jpg" => ".jpg",
+        "image/png" => ".png",
+        "image/gif" => ".gif",
+        "image/bmp" => ".bmp",
+        "image/webp" => ".webp",
+        _ => null
+    };
+
+    /// <summary><see cref="PictureExtension"/> for a data: address.</summary>
+    public static string? DataPictureExtension(string dataUri)
+    {
+        var comma = dataUri.IndexOf(',');
+        return dataUri.StartsWith("data:", StringComparison.OrdinalIgnoreCase) && comma >= 0
+            ? PictureExtension(dataUri[5..comma].Split(';')[0].Trim()) : null;
+    }
+
     public static void EnsureCanOpen(string path)
     {
         var name = Path.GetFileName(path).TrimEnd(' ', '.');
