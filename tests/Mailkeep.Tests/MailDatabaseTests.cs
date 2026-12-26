@@ -1087,7 +1087,7 @@ public sealed class MailDatabaseTests
         DateTimeOffset.Parse("2026-08-01T10:00:00Z"), 123, false, 0, body, null, null);
 
     private static SendingIdentity OutgoingIdentity(int smtpPort = 587) => new("sender", null, "Sender", "sender@example.invalid", null,
-        false, "local", new OutgoingServerSettings(smtpPort == 587 ? "smtp.example.invalid" : "127.0.0.1", smtpPort, MailSecurityModes.Auto),
+        false, "local", new OutgoingServerSettings(smtpPort == 587 ? "smtp.example.invalid" : "127.0.0.1", smtpPort, smtpPort == 587 ? MailSecurityModes.Auto : MailSecurityModes.None),
         null, null, "secret", SendingIdentityStates.Ready);
 
     private static void WriteLegacyAccounts(string root)

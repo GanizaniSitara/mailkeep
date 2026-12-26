@@ -54,6 +54,38 @@ public sealed class SmtpSecurityModeTests
         Assert.DoesNotContain("unencrypted", error.Message);
     }
 
+    [Theory]
+    [InlineData(MailSecurityModes.Auto)]
+    [InlineData(MailSecurityModes.StartTls)]
+    public async Task EncryptingModesNeverSendThePasswordInTheClearEvenToLoopback(string security)
+    {
+        using var server = new TcpListener(IPAddress.Loopback, 0);
+        server.Start();
+        var port = ((IPEndPoint)server.LocalEndpoint).Port;
+        var serving = Task.Run(async () =>
+        {
+            var received = new List<string>();
+            using var client = await server.AcceptTcpClientAsync();
+            using var reader = new StreamReader(client.GetStream());
+            using var writer = new StreamWriter(client.GetStream()) { NewLine = "\r\n", AutoFlush = true };
+            await writer.WriteLineAsync("220 fixture ESMTP");
+            try
+            {
+                while (await reader.ReadLineAsync() is { } line)
+                {
+                    received.Add(line);
+                    // No STARTTLS is offered, only password authentication.
+                    await writer.WriteLineAsync(line.StartsWith("EHLO") ? "250-fixture\r\n250 AUTH PLAIN LOGIN" : "235 OK");
+                }
+            }
+            catch (IOException) { }
+            return received;
+        });
+        var transport = new SmtpOutgoingTransport(new OAuthClient());
+        await Assert.ThrowsAnyAsync<Exception>(() => transport.VerifyAsync(Identity("127.0.0.1", port, security)));
+        Assert.DoesNotContain(await serving, line => line.StartsWith("AUTH"));
+    }
+
     [Fact]
     public async Task IdentityTestRecordsFailedTestForNoneSecurityOnARemoteHost()
     {
