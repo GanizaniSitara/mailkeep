@@ -11,7 +11,7 @@ public static class AttachmentSafety
         "reg", "inf", "ins", "msp", "mst", "application", "appref-ms", "appinstaller", "msix",
         "msixbundle", "appx", "appxbundle", "gadget", "jar", "scf", "sct", "url", "website",
         "search-ms", "searchconnector-ms", "library-ms", "settingcontent-ms", "diagcab", "hlp", "chm",
-        "vhd", "vhdx", "img", "dll", "xll", "xlam", "py", "pyw"
+        "vhd", "vhdx", "img", "dll", "xll", "xlam", "docm", "dotm", "xlsm", "xltm", "pptm", "potm", "ppsm", "py", "pyw"
     };
 
     private static bool IsBidiControl(char c) =>
