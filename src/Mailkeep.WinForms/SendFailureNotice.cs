@@ -4,6 +4,18 @@ namespace Mailkeep.WinForms;
 
 internal sealed record SendFailureNotice(string Message, string LogPath, bool LogWritten)
 {
+    /// <summary>The one-line status bar summary, which must not claim an uncertain message stayed unsent.</summary>
+    internal static string Status(IReadOnlyList<SendResult> failures)
+    {
+        var uncertain = failures.Count(result => result.MayHaveBeenSent);
+        if (uncertain == 0)
+            return failures.Count == 1 ? "Message not sent; kept in Outbox" : $"{failures.Count} messages not sent; kept in Outbox";
+        if (uncertain < failures.Count)
+            return $"{failures.Count - uncertain} not sent; {uncertain} may already have been sent; review needed";
+        return failures.Count == 1 ? "Message may already have been sent; review needed"
+            : $"{failures.Count} messages may already have been sent; review needed";
+    }
+
     internal static async Task<SendFailureNotice> CreateAsync(string root, IReadOnlyList<SendResult> failures)
     {
         var logPath = Path.Combine(root, "errors.log");

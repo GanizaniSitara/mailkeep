@@ -65,6 +65,19 @@ public sealed class SendFailureNoticeTests
         finally { Directory.Delete(root, true); }
     }
 
+    [Theory]
+    [InlineData(1, 0, "Message not sent; kept in Outbox")]
+    [InlineData(2, 0, "2 messages not sent; kept in Outbox")]
+    [InlineData(0, 1, "Message may already have been sent; review needed")]
+    [InlineData(0, 2, "2 messages may already have been sent; review needed")]
+    [InlineData(2, 1, "2 not sent; 1 may already have been sent; review needed")]
+    public void StatusLineSeparatesUnsentFromUncertain(int unsent, int uncertain, string status)
+        => Assert.Equal(status, SendFailureNotice.Status(
+        [
+            .. Enumerable.Range(0, unsent).Select(i => new SendResult("u" + i, false, "refused")),
+            .. Enumerable.Range(0, uncertain).Select(i => new SendResult("m" + i, false, "dropped", MayHaveBeenSent: true))
+        ]));
+
     [Fact]
     public async Task MixedFailuresKeepTheDefiniteOnesInOutboxAndFlagTheUncertainOnes()
     {
