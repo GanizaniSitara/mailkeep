@@ -10,7 +10,8 @@ namespace Mailkeep.WinForms;
 ///
 /// Nothing in the page may run: a forwarded letter is somebody else's HTML, so the document's own policy
 /// forbids scripts, and the commands sent from here arrive through the runtime's own channel, which that
-/// policy does not govern. Pictures are allowed, since a letter being forwarded should look like the letter.</summary>
+/// policy does not govern. While editing, pictures load from data: only — a remote image is never fetched
+/// from this page — but its address stays in the HTML, so the letter being forwarded keeps its pictures.</summary>
 internal sealed partial class HtmlEditor : WebView2
 {
     private bool _ready;
@@ -140,7 +141,7 @@ internal sealed partial class HtmlEditor : WebView2
 
     private static string Document(string bodyHtml)
     {
-        const string csp = "default-src 'none'; img-src data: https: http:; style-src 'unsafe-inline'; font-src data:";
+        const string csp = "default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:";
         return "<!doctype html><html><head><meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"" + csp + "\">"
             + "<style>body{font-family:Arial,sans-serif;font-size:10pt;margin:0;padding:8px;box-sizing:border-box;min-height:100vh;outline:none}</style></head>"
             + "<body contenteditable=\"true\" spellcheck=\"true\">" + bodyHtml + "</body></html>";
