@@ -154,6 +154,39 @@ public sealed class FolderManagementTests
     }
 
     [Fact]
+    public void AFolderTreeCreatedInsideDeletedItemsIsPurgedFromAnyDepth()
+    {
+        // Test subfolders made directly beneath Deleted Items, not moved there, with their own
+        // children. Purging must accept the whole subtree from any depth and leave the rest of the mailbox.
+        using var temp = new TempDir();
+        var services = new MailkeepServices(temp.Path);
+        services.Database.Initialize();
+        var db = services.Database;
+        var prio = db.CreateLocalFolder("Parent", LocalFolderKinds.Deleted);
+        var top = db.CreateLocalFolder("First child", prio.Key);
+        var low = db.CreateLocalFolder("Second child", prio.Key);
+        var keep = db.CreateLocalFolder("Keep", null);
+        long Add(string folder, string key) => db.Upsert(new MessageInput(MailContract.LiveSource, "local", folder, key,
+            null, 0, "Message " + key, "s@example.com", "S", ["r@example.com"], DateTimeOffset.UnixEpoch, 10, true, 0, "body", null, null));
+        var inTop = Add(top.Key, "a");
+        var inLow = Add(low.Key, "b");
+        var kept = Add(keep.Key, "c");
+
+        db.PurgeTrashedFolder(top.Key);
+        Assert.Null(db.GetMessage(inTop));
+        Assert.NotNull(db.GetMessage(inLow));
+        Assert.NotNull(db.GetMessage(kept));
+
+        db.PurgeTrashedFolder(prio.Key);
+        Assert.Null(db.GetMessage(inLow));
+        Assert.NotNull(db.GetMessage(kept));
+        var folders = new MailkeepServices(temp.Path).Database.ListLocalFolders();
+        Assert.DoesNotContain(folders, f => f.Key == prio.Key || f.Key == top.Key || f.Key == low.Key);
+        Assert.Contains(folders, f => f.Key == keep.Key);
+        Assert.Contains(folders, f => f.Key == LocalFolderKinds.Deleted);
+    }
+
+    [Fact]
     public void AFolderThatStillHoldsSomethingIsNotDeleted()
     {
         using var temp = new TempDir();

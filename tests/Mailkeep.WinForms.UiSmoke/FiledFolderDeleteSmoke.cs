@@ -25,6 +25,13 @@ internal static class FiledFolderDeleteSmoke
         var todos = db.CreateLocalFolder("_Pinned", null); var followup = db.CreateLocalFolder("2027", todos.Key);
         var empty = db.CreateLocalFolder("Empty deletion fixture", null);
         db.CreateArchiveFolder("archive", "OE", "OE6 Folders/Friends");
+        // The primary import brings its own top-level Deleted Items.
+        // The tree's Deleted Items node is then tagged as a MailFolder standing for the local folder, and a
+        // delete beneath it must still be offered as a permanent delete, not a move into the trash.
+        db.CreateArchiveFolder("archive", "OE", "Deleted Items");
+        db.Upsert(new MessageInput("archive", "OE", "Deleted Items", "original:trash", null, 0, "Trashed import",
+            "fixture@example.com", "Fixture", [], DateTimeOffset.UnixEpoch, 10, true, 0, "Harmless fixture", null,
+            services.Blobs.Put(Encoding.UTF8.GetBytes("From: fixture@example.com\r\nSubject: Trashed import\r\nMessage-ID: <trash@example.com>\r\n\r\nHarmless fixture\r\n"))));
         db.CreateArchiveFolder("archive", "Secondary archive", "Parent/A empty");
         db.CreateArchiveFolder("archive", "Secondary archive", "Parent/Z retained");
         var originals = new Dictionary<long, byte[]>();
@@ -103,12 +110,13 @@ internal static class FiledFolderDeleteSmoke
                     type.GetMethod("DropFolder", flags)!.Invoke(main, [Node(todos.Key), Node(empty.Key)]);
                     Wait(() => !Field<bool>("_folderChanging"));
                     VerifyPlacement(empty.Key, "restored");
-                    // Once to Deleted Items, once more from there: the second delete is permanent.
+                    // Once to Deleted Items, once more from there: the second delete is permanent and says so,
+                    // even though the import's own Deleted Items retagged the tree node.
                     for (var pass = 0; pass < 2; pass++)
                     {
                         tree.SelectedNode = Node(todos.Key);
                         var parent = tree.SelectedNode.Parent;
-                        Confirm(Forms.Keys.Delete, true);
+                        Confirm(Forms.Keys.Delete, true, pass == 1 ? "Permanently delete " + todos.Name : null);
                         Wait(() => !Field<bool>("_folderChanging"));
                         Check(tree.SelectedNode == parent, "Delete did not select the parent folder");
                     }
@@ -248,7 +256,7 @@ internal static class FiledFolderDeleteSmoke
                     var arguments = new object[] { Forms.Message.Create(tree.Handle, 0x100, (IntPtr)(int)(key & Forms.Keys.KeyCode), IntPtr.Zero), key };
                     Check((bool)type.GetMethod("ProcessCmdKey", flags)!.Invoke(main, arguments)!, "Delete was not handled");
                 }
-                void Confirm(Forms.Keys key, bool yes)
+                void Confirm(Forms.Keys key, bool yes, string? expectText = null)
                 {
                     tree.Focus(); Check(tree.ContainsFocus, "Folder tree lacks focus");
                     var observed = false; Exception? error = null;
@@ -262,6 +270,19 @@ internal static class FiledFolderDeleteSmoke
                         try
                         {
                             Check((SendMessage(dialog, 0x400, IntPtr.Zero, IntPtr.Zero).ToInt64() & 0xffff) == 7, "Confirmation must default to No");
+                            if (expectText is not null)
+                            {
+                                // The message text sits in the dialog's Static children (the icon is one too,
+                                // with no text), so read them all and look for the offered wording.
+                                var said = new StringBuilder(1024);
+                                for (var child = FindWindowEx(dialog, IntPtr.Zero, "Static", null); child != IntPtr.Zero; child = FindWindowEx(dialog, child, "Static", null))
+                                {
+                                    var text = new StringBuilder(512);
+                                    SendMessage(child, 0x000D, (IntPtr)text.Capacity, text); // WM_GETTEXT
+                                    said.Append(text).Append(' ');
+                                }
+                                Check(said.ToString().Contains(expectText), $"Confirmation did not offer '{expectText}'; it said '{said}'");
+                            }
                             var rect = new Rect(); GetWindowRect(dialog, ref rect);
                             using var picture = new System.Drawing.Bitmap(rect.Right - rect.Left, rect.Bottom - rect.Top);
                             using (var graphics = System.Drawing.Graphics.FromImage(picture))
@@ -291,6 +312,8 @@ internal static class FiledFolderDeleteSmoke
     [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
     private struct Rect { public int Left, Top, Right, Bottom; }
     [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)] private static extern IntPtr FindWindow(string className, string title);
+    [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)] private static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string className, string? windowName);
+    [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)] private static extern IntPtr SendMessage(IntPtr window, int message, IntPtr wParam, StringBuilder text);
     [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
     [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern IntPtr GetDlgItem(IntPtr window, int id);
     [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern IntPtr SendMessage(IntPtr window, int message, IntPtr wParam, IntPtr lParam);
