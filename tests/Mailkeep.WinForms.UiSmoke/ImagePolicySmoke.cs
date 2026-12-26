@@ -15,6 +15,7 @@ internal static class ImagePolicySmoke
     private const BindingFlags Flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
     internal static void Run(string app, string root, MailkeepServices services)
     {
+        AppContext.SetSwitch("Mailkeep.AllowLoopbackImageFixtures", true);
         using var pictures = new Images(); using var ask = new Images(); using var tracker = new Images();
         services.Accounts.Save(services.Accounts.Load().Where(account => account.Name == "local-fixture").ToArray());
         services.Database.SetSetting("sync.auto", "off");

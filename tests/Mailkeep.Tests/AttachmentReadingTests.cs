@@ -70,6 +70,8 @@ public sealed class AttachmentReadingTests : IDisposable
         Assert.Equal(Path.Combine(folder, "report (2).pdf"), second);
         File.WriteAllText(second, "second");
         Assert.Equal(Path.Combine(folder, "report (3).pdf"), AttachmentSafety.UniqueSavePath(folder, "report.pdf"));
+        Directory.CreateDirectory(Path.Combine(folder, "report (3).pdf"));
+        Assert.Equal(Path.Combine(folder, "report (4).pdf"), AttachmentSafety.UniqueSavePath(folder, "report.pdf"));
         // Names without an extension and with several dots keep their shape.
         File.WriteAllText(Path.Combine(folder, "picture-1"), "x");
         Assert.Equal(Path.Combine(folder, "picture-1 (2)"), AttachmentSafety.UniqueSavePath(folder, "picture-1"));

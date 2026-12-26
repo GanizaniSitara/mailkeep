@@ -1,4 +1,4 @@
-using System.Text.RegularExpressions;
+using Mailkeep.Infrastructure;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
 
@@ -55,7 +55,7 @@ internal sealed partial class HtmlEditor : WebView2
         if (Failed) return;
         // Everything the page carries — a saved draft, an imported letter, a CLI-made draft — crosses
         // the same fragment boundary as a quoted reply, so active markup never reaches the editable DOM.
-        var document = Document(Fragment(bodyHtml ?? ""));
+        var document = EditorHtml.Document(bodyHtml);
         if (!_ready) { _pending = document; return; }
         Navigate(document);
     }
@@ -67,7 +67,7 @@ internal sealed partial class HtmlEditor : WebView2
         if (Failed || !_ready || CoreWebView2 is null) return "";
         var inner = await CoreWebView2.ExecuteScriptAsync("document.body.innerHTML");
         var html = System.Text.Json.JsonSerializer.Deserialize<string>(inner) ?? "";
-        return "<html><head><meta charset=\"utf-8\"></head><body style=\"font-family:Arial,sans-serif;font-size:10pt\">" + html + "</body></html>";
+        return "<html><head><meta charset=\"utf-8\"></head><body style=\"font-family:Arial,sans-serif;font-size:10pt\">" + EditorHtml.Fragment(html) + "</body></html>";
     }
 
     /// <summary>Whether anything has been typed: a page with nothing but the quoted letter counts as untouched.</summary>
@@ -126,27 +126,6 @@ internal sealed partial class HtmlEditor : WebView2
         _ = CoreWebView2.ExecuteScriptAsync("if(document.hasFocus())document.body.focus()");
     }
 
-    /// <summary>A letter's HTML with its wrapper removed, so it can sit inside another page: the doctype,
-    /// the html and body tags go, the head's styles stay, and anything that could run is stripped.</summary>
-    public static string Fragment(string html)
-    {
-        var body = MainForm.StripActiveContent(html);
-        body = EventAttribute().Replace(body, "");
-        body = Regex.Replace(body, @"<!doctype[^>]*>", "", RegexOptions.IgnoreCase);
-        body = Regex.Replace(body, @"</?(html|body|head)\b[^>]*>", "", RegexOptions.IgnoreCase);
-        body = Regex.Replace(body, @"<meta\b[^>]*>", "", RegexOptions.IgnoreCase);
-        body = Regex.Replace(body, @"<title\b[^>]*>.*?</title>", "", RegexOptions.IgnoreCase | RegexOptions.Singleline);
-        return body;
-    }
-
-    private static string Document(string bodyHtml)
-    {
-        const string csp = "default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:";
-        return "<!doctype html><html><head><meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"" + csp + "\">"
-            + "<style>body{font-family:Arial,sans-serif;font-size:10pt;margin:0;padding:8px;box-sizing:border-box;min-height:100vh;outline:none}</style></head>"
-            + "<body contenteditable=\"true\" spellcheck=\"true\">" + bodyHtml + "</body></html>";
-    }
-
     private void Navigate(string document)
     {
         _documentUri = WebDocuments.UriFor(document, _folder, ref _documentFile);
@@ -171,6 +150,4 @@ internal sealed partial class HtmlEditor : WebView2
         if (_pending is { } document) { _pending = null; Navigate(document); }
     }
 
-    [GeneratedRegex(@"\s+on[a-z]+\s*=\s*(?:""[^""]*""|'[^']*'|[^\s>]+)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
-    private static partial Regex EventAttribute();
 }

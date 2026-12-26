@@ -88,7 +88,12 @@ public sealed class SmtpOutgoingTransport : IOutgoingTransport
         var client = new SmtpClient();
         try
         {
-            await client.ConnectAsync(outgoing.Host, outgoing.Port, Security(outgoing.Security), cancellationToken);
+            // Keep plaintext loopback aliases on the loopback interface without a DNS lookup.
+            var host = outgoing.Security == MailSecurityModes.None && !IPAddress.TryParse(outgoing.Host, out _)
+                ? IPAddress.Loopback.ToString() : outgoing.Host;
+            await client.ConnectAsync(host, outgoing.Port, Security(outgoing.Security), cancellationToken);
+            if (!client.IsSecure && !(IPAddress.TryParse(host, out var peer) && IPAddress.IsLoopback(peer)))
+                throw new InvalidOperationException("The SMTP server did not negotiate encryption. Authentication was refused.");
             if (identity.OAuth is not null)
                 await client.AuthenticateAsync(new SaslMechanismOAuth2(identity.EffectiveUsername,
                     await _oauth.AccessTokenAsync(identity, cancellationToken)), cancellationToken);

@@ -36,13 +36,13 @@ public static class AttachmentSafety
     public static string UniqueSavePath(string folder, string name)
     {
         var candidate = Path.Combine(folder, name);
-        if (!File.Exists(candidate)) return candidate;
+        if (!Path.Exists(candidate)) return candidate;
         var stem = Path.GetFileNameWithoutExtension(name);
         var extension = Path.GetExtension(name);
         for (var n = 2; ; n++)
         {
             candidate = Path.Combine(folder, $"{stem} ({n}){extension}");
-            if (!File.Exists(candidate)) return candidate;
+            if (!Path.Exists(candidate)) return candidate;
         }
     }
 
