@@ -1,3 +1,4 @@
+using System.Net;
 using Mailkeep.Core;
 using MailKit.Net.Smtp;
 using MailKit.Security;
@@ -70,6 +71,10 @@ public sealed class SmtpOutgoingTransport : IOutgoingTransport
     private async Task<SmtpClient> ConnectAsync(SendingIdentity identity, CancellationToken cancellationToken)
     {
         var outgoing = identity.Smtp;
+        // 'none' transmits the credential in the clear, so only a loopback host (a local fixture
+        // or relay) may ever be authenticated over it; every other host needs an encrypted mode.
+        if (outgoing.Security == MailSecurityModes.None && !IsLoopback(outgoing.Host))
+            throw new InvalidOperationException("SMTP security mode 'none' sends the password unencrypted, so Mailkeep allows it only on a loopback host (localhost, 127.0.0.1, ::1). Choose SSL on connect or STARTTLS.");
         var client = new SmtpClient();
         try
         {
@@ -87,6 +92,13 @@ public sealed class SmtpOutgoingTransport : IOutgoingTransport
             client.Dispose();
             throw;
         }
+    }
+
+    internal static bool IsLoopback(string host)
+    {
+        if (host.Equals("localhost", StringComparison.OrdinalIgnoreCase)
+            || host.EndsWith(".localhost", StringComparison.OrdinalIgnoreCase)) return true;
+        return IPAddress.TryParse(host, out var address) && IPAddress.IsLoopback(address);
     }
 
     private static SecureSocketOptions Security(string value) => value switch
