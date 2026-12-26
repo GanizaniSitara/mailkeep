@@ -623,7 +623,7 @@ internal sealed partial class ComposeForm : Form
         static string E(string value) => WebUtility.HtmlEncode(value);
         var original = string.IsNullOrWhiteSpace(message.BodyHtml)
             ? "<div style=\"white-space:pre-wrap\">" + E(message.BodyText) + "</div>"
-            : HtmlEditor.Fragment(message.BodyHtml);
+            : Mailkeep.Infrastructure.EditorHtml.Fragment(message.BodyHtml);
         return "<div><br></div><div><br></div>"
             + "<div style=\"font-family:Tahoma,sans-serif;font-size:8pt\"><b>----- Original Message -----</b><br>"
             + "<b>From:</b> " + E(Sender(message)) + "<br>"
