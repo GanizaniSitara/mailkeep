@@ -58,6 +58,27 @@ public sealed class AttachmentReadingTests : IDisposable
         AttachmentSafety.EnsureCanOpen("slides.pptx");
     }
 
+    [Fact]
+    public void SaveAllNamesNeverOverwriteAnExistingFile()
+    {
+        var folder = Path.Combine(_root, "save-all");
+        Directory.CreateDirectory(folder);
+        var free = AttachmentSafety.UniqueSavePath(folder, "report.pdf");
+        Assert.Equal(Path.Combine(folder, "report.pdf"), free);
+        File.WriteAllText(free, "existing");
+        var second = AttachmentSafety.UniqueSavePath(folder, "report.pdf");
+        Assert.Equal(Path.Combine(folder, "report (2).pdf"), second);
+        File.WriteAllText(second, "second");
+        Assert.Equal(Path.Combine(folder, "report (3).pdf"), AttachmentSafety.UniqueSavePath(folder, "report.pdf"));
+        // Names without an extension and with several dots keep their shape.
+        File.WriteAllText(Path.Combine(folder, "picture-1"), "x");
+        Assert.Equal(Path.Combine(folder, "picture-1 (2)"), AttachmentSafety.UniqueSavePath(folder, "picture-1"));
+        File.WriteAllText(Path.Combine(folder, "archive.tar.gz"), "x");
+        Assert.Equal(Path.Combine(folder, "archive.tar (2).gz"), AttachmentSafety.UniqueSavePath(folder, "archive.tar.gz"));
+        // The existing file is untouched.
+        Assert.Equal("existing", File.ReadAllText(Path.Combine(folder, "report.pdf")));
+    }
+
     [Theory]
     [InlineData(MailContract.LiveSource)]
     [InlineData(MailContract.ArchiveSource)]
