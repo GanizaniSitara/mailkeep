@@ -41,6 +41,15 @@ public sealed class AttachmentReadingTests : IDisposable
     [InlineData("macro.ppam")]
     [InlineData("macro.sldm")]
     [InlineData("invoice.pdf.docm")]
+    [InlineData("page.html")]
+    [InlineData("page.HTM")]
+    [InlineData("page.xhtml")]
+    [InlineData("page.xht")]
+    [InlineData("page.shtml")]
+    [InlineData("drawing.svg")]
+    [InlineData("drawing.svgz")]
+    [InlineData("saved.mht")]
+    [InlineData("saved.mhtml")]
     [InlineData("invoice\u202Efdp.txt")]
     public void UnsafeNamesAreBlockedBeforeShellLaunch(string name)
     {

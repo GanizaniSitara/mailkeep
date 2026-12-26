@@ -12,9 +12,10 @@ public static class AttachmentSafety
         "msixbundle", "appx", "appxbundle", "gadget", "jar", "scf", "sct", "url", "website",
         "search-ms", "searchconnector-ms", "library-ms", "settingcontent-ms", "diagcab", "hlp", "chm",
         "vhd", "vhdx", "img", "dll", "xll", "xlam", "py", "pyw",
-        "docm", "dotm", "xlsm", "xltm", "xlsb", "pptm", "potm", "ppsm", "ppam", "sldm"
+        "docm", "dotm", "xlsm", "xltm", "xlsb", "pptm", "potm", "ppsm", "ppam", "sldm",
+        // Browser-rendered formats run script and load remote content outside the mail reader.
+        "html", "htm", "xhtml", "xht", "shtml", "svg", "svgz", "mht", "mhtml"
     };
-
     private static bool IsBidiControl(char c) =>
         c is '\u061c' or '\u200e' or '\u200f' or >= '\u202a' and <= '\u202e' or >= '\u2066' and <= '\u2069';
 
