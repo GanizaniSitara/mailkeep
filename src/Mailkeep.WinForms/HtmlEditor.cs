@@ -52,7 +52,9 @@ internal sealed partial class HtmlEditor : WebView2
     public void Load(string? bodyHtml)
     {
         if (Failed) return;
-        var document = Document(bodyHtml ?? "");
+        // Everything the page carries — a saved draft, an imported letter, a CLI-made draft — crosses
+        // the same fragment boundary as a quoted reply, so active markup never reaches the editable DOM.
+        var document = Document(Fragment(bodyHtml ?? ""));
         if (!_ready) { _pending = document; return; }
         Navigate(document);
     }
