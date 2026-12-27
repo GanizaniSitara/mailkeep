@@ -70,6 +70,28 @@ internal sealed partial class MainForm
     /// that finishes late never paints older counts over newer ones.</summary>
     private int _readCountsGeneration;
 
+    private void RemoveInboxUnread(IReadOnlyList<MessageSummary> messages, string? destination = null)
+    {
+        if (destination == LocalFolderKinds.Inbox || _selectedAccount?.IsConnected == true ||
+            _localTree.SelectedNode is not { } node ||
+            node.Tag is not (LocalFolder { Key: LocalFolderKinds.Inbox } or MailFolder { LocalKey: LocalFolderKinds.Inbox }))
+            return;
+        var ids = messages.Select(message => message.Id).ToHashSet();
+        var removed = _rows.OfType<MessageSummary>().Count(row => !row.IsRead && ids.Contains(row.Id));
+        var suffix = node.Text.LastIndexOf("  (", StringComparison.Ordinal);
+        if (removed == 0 || suffix < 0 || !node.Text.EndsWith(')') ||
+            !int.TryParse(node.Text.AsSpan(suffix + 3, node.Text.Length - suffix - 4), out var unread)) return;
+        ++_readCountsGeneration;
+        ++_sidebarReloadGeneration;
+        var remaining = Math.Max(0, unread - removed);
+        node.Text = remaining == 0 ? node.Text[..suffix] : $"{node.Text[..suffix]}  ({remaining})";
+        if (remaining == 0)
+        {
+            node.NodeFont?.Dispose();
+            node.NodeFont = null;
+        }
+    }
+
     private sealed record ReadCounts(IReadOnlyDictionary<long, bool> States,
         IReadOnlyDictionary<string, (int Total, int New)>? AccountCounts,
         IReadOnlyDictionary<string, (int Total, int Unread)> Local,
@@ -110,7 +132,11 @@ internal sealed partial class MainForm
         var generation = ++_readCountsGeneration;
         var includeAccounts = TouchesConnected(ids);
         ReadCounts counts;
-        try { counts = await Task.Run(() => LoadReadCounts(ids, includeAccounts, LocalScopedAccounts())); }
+        try
+        {
+            await _filingVisible;
+            counts = await Task.Run(() => LoadReadCounts(ids, includeAccounts, LocalScopedAccounts()));
+        }
         catch (Exception) { return; } // the counts stay as they were; the next refresh brings them right
         if (IsDisposed || generation != _readCountsGeneration) return;
         ApplyReadCounts(counts);

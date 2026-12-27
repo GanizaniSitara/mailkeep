@@ -2700,6 +2700,7 @@ internal sealed partial class MainForm : Form
             // tree, no reloading of the list — rebuilding the tree re-selected the folder and loaded the list
             // twice over, which is what made a delete take seconds and the window blink. A message was there
             // and now it is not, which is all deleting ever looked like in the client this is modelled on.
+            RemoveInboxUnread(chosen);
             RemoveRows(chosen.Select(message => message.Id));
             // Into Deleted Items is a move like any filing, so Ctrl+Z puts it back. Gone for good is not.
             var binned = permanently ? new Dictionary<long, string>()
@@ -2721,7 +2722,7 @@ internal sealed partial class MainForm : Form
             catch (Exception error)
             {
                 if (undo is not null && _undoMoves.TryPeek(out var top) && ReferenceEquals(top, undo)) _undoMoves.Pop();
-                ShowError("Could not delete", error); LoadMessages(); return;
+                ShowError("Could not delete", error); LoadMessages(); await RefreshReadStatesAsync([]); return;
             }
             if (IsDisposed) return;
             _status.Text = (chosen.Length == 1 ? "Message deleted" : $"{chosen.Length:N0} messages deleted") + (undo is null ? "" : " — Ctrl+Z to undo");
@@ -3497,6 +3498,7 @@ internal sealed partial class MainForm : Form
         var own = ids.Except(adopting).ToArray();
         var from = messages.Where(message => message.Folder != folder && message.Source != MailContract.ArchiveSource)
             .ToDictionary(message => message.Id, message => message.Folder);
+        RemoveInboxUnread(messages, folder);
         RemoveRows(ids);
         _status.Text = messages.Count == 1 ? $"Moving to {name}…" : $"Moving {messages.Count:N0} messages to {name}…";
         IReadOnlyDictionary<long, (long Id, string Folder)> before = new Dictionary<long, (long, string)>();
@@ -3539,6 +3541,7 @@ internal sealed partial class MainForm : Form
             if (IsDisposed) return;
             ShowError(error is FolderStorageRecoveryException ? "Folder recovery needed; check current folders" : "Could not move the messages", error);
             await LoadMessagesAsync();
+            if (!IsDisposed) await RefreshReadStatesAsync([]);
             return;
         }
         if (IsDisposed) return;

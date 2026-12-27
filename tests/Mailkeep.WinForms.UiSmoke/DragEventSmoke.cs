@@ -144,10 +144,16 @@ internal static class DragEventSmoke
             {
                 var filing = (Task)type.GetField("_filing", flags)!.GetValue(form)!;
                 Pump(() => filing.IsCompletedSuccessfully, "Setup filing did not finish.");
+                services.Sync.SetReadManyAsync(messages.Where(m => receivedIds.Contains(m.Id)).ToArray(), false).GetAwaiter().GetResult();
+                type.GetMethod("RefreshReadStates", flags)!.Invoke(form, [receivedIds]);
+                messages = CurrentMessages();
+                Check(tree.SelectedNode!.Text.EndsWith($"  ({receivedIds.Length})"), "Fixture needs unread Inbox rows.");
                 using (new FileStream(Path.Combine(root, "bound-folders", ".operation.lock"), FileMode.Open, FileAccess.ReadWrite, FileShare.None))
                 {
                     var deletes = receivedIds.Select(id => (Task)type.GetMethod("DeleteMessagesAsync", flags)!
                         .Invoke(form, [new[] { messages.Single(m => m.Id == id) }, false])!).ToArray();
+                    Check(!tree.SelectedNode!.Text.Contains("  (") && tree.SelectedNode.NodeFont?.Bold != true,
+                        "Inbox still showed unread mail after the unread rows disappeared during held replay.");
                     Select(sunday.Key, 0);
                     Select(LocalFolderKinds.Inbox, 1);
                     Check(list.Items[0].Tag is MessageSummary remaining && !receivedIds.Contains(remaining.Id), "Inbox retained deleted mail.");
