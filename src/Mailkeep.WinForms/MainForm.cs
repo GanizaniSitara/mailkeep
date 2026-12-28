@@ -31,7 +31,7 @@ internal sealed partial class MainForm : Form
     private bool _syncRunning;
     private bool? _activeAccountPass;
     private readonly Queue<(bool Connected, TaskCompletionSource<bool> Turn)> _queuedAccountPasses = new();
-    private readonly System.Windows.Forms.Timer _autoSync = new() { Interval = 3 * 60 * 1000 };
+    private readonly System.Windows.Forms.Timer _autoSync = new() { Interval = 15 * 60 * 1000 };
     private ToolStripMenuItem _autoSyncItem = null!;
     private ToolStripSplitButton _receive = null!;
     private ToolStrip _mainToolbar = null!;
@@ -2572,7 +2572,12 @@ internal sealed partial class MainForm : Form
         _autoSyncItem.Checked = _services.Database.GetSetting("sync.auto") is not "off";
         _suppressAutoSyncEvents = false;
         _autoSync.Tick += async (_, _) => await AutoSyncTickAsync();
-        if (_autoSyncItem.Checked) _autoSync.Start();
+        if (!_autoSyncItem.Checked) return;
+        _autoSync.Start();
+        // The first pass runs as the window opens instead of after a short first interval: the app
+        // being up is what fetches, so a stale fleet catches up immediately. Receive only — the
+        // Outbox still sends solely on the reader's own Send/Receive or Send Outbox.
+        _ = AutoSyncTickAsync();
     }
 
     private void SetAutoSync(bool enabled)
@@ -2590,8 +2595,6 @@ internal sealed partial class MainForm : Form
     /// Reload arrivals and the current Connected Inbox after a successful server check.</summary>
     private async Task AutoSyncTickAsync()
     {
-        // The short first interval lets a stale fleet catch up soon after the app opens.
-        _autoSync.Interval = 15 * 60 * 1000;
         if (_syncRunning || !_ready) return;
         _syncRunning = true;
         var failures = 0;
