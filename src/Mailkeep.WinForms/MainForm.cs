@@ -2168,12 +2168,13 @@ internal sealed partial class MainForm : Form
         // twenty highlighted rows are asking for.
         if (selected > 1)
         {
+            var drafts = SelectedDrafts();
             var several = Selected();
             ClearPreview();
             _subject.Text = $"{selected:N0} messages selected";
-            var deletable = several.Any(message => message.Source != MailContract.ArchiveSource);
+            var deletable = drafts.Length > 0 || several.Any(message => message.Source != MailContract.ArchiveSource);
             if (_delete is not null) _delete.Enabled = deletable;
-            if (_move is not null) _move.Enabled = SelectedDrafts().Length > 0
+            if (_move is not null) _move.Enabled = drafts.Length > 0
                 || several.Length == selected && (CanFileLocally(several) || several.All(IsConnectedMessage));
             _status.Text = $"{selected:N0} messages selected";
             return;
@@ -2654,10 +2655,12 @@ internal sealed partial class MainForm : Form
 
     private async Task DeleteMessagesAsync(MessageSummary[]? explicitMessages, bool permanently = false)
     {
-        if (explicitMessages is null && Current() is OutgoingMessage { Status: OutgoingStates.Draft } draft)
+        if (explicitMessages is null && SelectedDrafts() is { Length: > 0 } drafts)
         {
-            if (MessageBox.Show(this, "Discard this draft?", "Delete draft", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
-            await DiscardSavedDraftAsync(draft.Id);
+            var draftPrompt = drafts.Length == 1 ? "Discard this draft?" : $"Discard these {drafts.Length:N0} drafts?";
+            var draftTitle = drafts.Length == 1 ? "Delete draft" : "Delete drafts";
+            if (MessageBox.Show(this, draftPrompt, draftTitle, MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
+            await DiscardSavedDraftsAsync(drafts.Select(draft => draft.Id).ToArray());
             return;
         }
         // Whatever is highlighted, not whatever was last read: deleting one of twenty selected messages
@@ -3197,23 +3200,28 @@ internal sealed partial class MainForm : Form
         }
     }
 
-    private async Task<bool> DiscardSavedDraftAsync(string id)
+    private async Task<bool> DiscardSavedDraftsAsync(IReadOnlyList<string> ids)
     {
         var clock = Stopwatch.StartNew();
-        var writing = Task.Run(() => _services.Database.CommitDraftDiscard(id) || _services.Database.GetOutgoing(id) is null);
+        var writing = Task.Run(() => _services.Database.CommitDraftDiscards(ids));
         TrackFiling(writing);
         try
         {
-            if (!await writing) throw new InvalidOperationException("This message is no longer a draft.");
+            await writing;
         }
         catch (Exception error)
         {
-            if (!IsDisposed && !Disposing) ShowError("Could not discard draft", error);
+            if (!IsDisposed && !Disposing)
+            {
+                ShowError(ids.Count == 1 ? "Could not discard draft" : "Could not discard drafts", error);
+                LoadMessages();
+            }
             return false;
         }
         if (!IsDisposed && !Disposing)
         {
-            bool IsDiscarded(object row) => row is OutgoingMessage draft && draft.Id == id;
+            var discarded = ids.ToHashSet(StringComparer.Ordinal);
+            bool IsDiscarded(object row) => row is OutgoingMessage draft && discarded.Contains(draft.Id);
             if (_rows.Any(IsDiscarded)) RemoveRows(IsDiscarded);
             TimingLog.Mark($"draft discard: committed and list updated in {clock.ElapsedMilliseconds} ms");
             // Refresh only the current view (including its 500-draft window). The editor may close

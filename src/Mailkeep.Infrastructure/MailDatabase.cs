@@ -1982,6 +1982,14 @@ public sealed partial class MailDatabase
         return true;
     }
 
+    public int DeleteDrafts(IReadOnlyList<string> ids)
+    {
+        Initialize();
+        var deleted = CommitDraftDiscards(ids);
+        if (deleted > 0) SweepUnreferencedBlobs(discoverOrphans: false, onlyUnchecked: true);
+        return deleted;
+    }
+
     /// <summary>Discard from an initialized mailbox. Drafts live in the coordinator. Its delete
     /// trigger durably queues the raw file for reference checks by the desktop's idle worker.</summary>
     public bool CommitDraftDiscard(string id)
@@ -1991,6 +1999,28 @@ public sealed partial class MailDatabase
         if (!RemoveDraft(connection, transaction, id)) return false;
         transaction.Commit();
         return true;
+    }
+
+    /// <summary>Discards a selection in one transaction. Already-missing IDs count as discarded; an existing
+    /// non-draft refuses the whole selection. Raw-file cleanup stays queued for the desktop's idle worker.</summary>
+    public int CommitDraftDiscards(IReadOnlyList<string> ids)
+    {
+        if (ids.Count == 0) return 0;
+        using var connection = Open(flushFolders: false);
+        using var transaction = connection.BeginTransaction();
+        var deleted = 0;
+        foreach (var id in ids.Distinct(StringComparer.Ordinal))
+        {
+            if (RemoveDraft(connection, transaction, id)) { deleted++; continue; }
+            using var query = connection.CreateCommand();
+            query.Transaction = transaction;
+            query.CommandText = "SELECT status FROM outgoing_messages WHERE id=$id";
+            query.Parameters.AddWithValue("$id", id);
+            if (query.ExecuteScalar() is not null)
+                throw new InvalidOperationException("The selection contains a message that is no longer a draft.");
+        }
+        transaction.Commit();
+        return deleted;
     }
 
     internal int FileDrafts(IReadOnlyList<string> ids, string folder, Func<OutgoingMessage, MimeMessage> buildMime)

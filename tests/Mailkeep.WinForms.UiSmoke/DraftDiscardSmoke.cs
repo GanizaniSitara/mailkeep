@@ -11,6 +11,11 @@ internal static class DraftDiscardSmoke
     private const BindingFlags Flags = BindingFlags.Instance | BindingFlags.NonPublic;
     internal static void Check(Forms.Form main, Forms.ListView list, MailkeepServices services, string scenario, string? screenshots)
     {
+        if (scenario == "draft-discard-multiple")
+        {
+            CheckMultiple(main, list, services, screenshots);
+            return;
+        }
         var type = main.GetType();
         bool previewError = false;
         using var watch = new Forms.Timer { Interval = 30 };
@@ -141,6 +146,68 @@ internal static class DraftDiscardSmoke
             Console.WriteLine($"PASS {scenario}: selected draft removed from list and reopened store, other drafts retained, UI responsive.");
         }
         finally { editor?.Dispose(); }
+    }
+
+    private static void CheckMultiple(Forms.Form main, Forms.ListView list, MailkeepServices services, string? screenshots)
+    {
+        var type = main.GetType();
+        var rows = (IReadOnlyList<object>)type.GetField("_rows", Flags)!.GetValue(main)!;
+        var drafts = rows.Cast<OutgoingMessage>().ToArray();
+        Require(drafts.Length == 3, "bulk discard fixture must contain three drafts");
+        var removed = drafts.Take(2).Select(draft => draft.Id).ToHashSet();
+        var survivor = drafts[2].Id;
+        list.Focus();
+        list.SelectedIndices.Clear();
+        list.SelectedIndices.Add(0);
+        list.SelectedIndices.Add(1);
+        var delete = (Forms.ToolStripButton)type.GetField("_delete", Flags)!.GetValue(main)!;
+        Until(() => list.SelectedIndices.Count == 2 && delete.Enabled, "two-draft delete availability");
+
+        var confirmations = 0;
+        using var answer = new Forms.Timer { Interval = 20 };
+        answer.Tick += (_, _) =>
+        {
+            var dialog = FindWindow("#32770", "Delete drafts");
+            if (dialog == IntPtr.Zero) return;
+            GetWindowThreadProcessId(dialog, out var pid);
+            if (pid != Environment.ProcessId) return;
+            confirmations++;
+            answer.Stop();
+            SendMessage(GetDlgItem(dialog, 6), 0xF5, IntPtr.Zero, IntPtr.Zero);
+        };
+        answer.Start();
+        try
+        {
+            var key = (Action?)type.GetMethod("MainShortcut", Flags)!.Invoke(main, [Forms.Keys.Delete]);
+            (key ?? throw new InvalidOperationException("Delete shortcut unavailable"))();
+            Until(() => confirmations > 0, "bulk discard confirmation");
+            Until(() => list.VirtualListSize == 1, "two drafts to leave the visible list");
+        }
+        finally { answer.Stop(); }
+
+        Require(confirmations == 1, "bulk discard did not use exactly one confirmation");
+        var visible = ((IReadOnlyList<object>)type.GetField("_rows", Flags)!.GetValue(main)!)
+            .Cast<OutgoingMessage>().Select(draft => draft.Id).ToHashSet();
+        Require(visible.Count == 1 && visible.Contains(survivor), "wrong draft remains in the visible list");
+        var reopened = new MailkeepServices(services.Paths.Root);
+        var persisted = reopened.Database.ListOutgoing().Select(draft => draft.Id).ToHashSet();
+        Require(persisted.Count == 1 && persisted.Contains(survivor), "wrong draft remains in the reopened store");
+        Require(removed.All(id => reopened.Database.GetOutgoing(id) is null), "a selected draft survived in the store");
+        Until(() => list.SelectedIndices.Count == 1
+            && type.GetField("_currentOutgoing", Flags)!.GetValue(main) is OutgoingMessage current
+            && current.Id == survivor
+            && type.GetMethod("Current", Flags)!.Invoke(main, null) is OutgoingMessage selected
+            && selected.Id == survivor
+            && ((Forms.Label)type.GetField("_subject", Flags)!.GetValue(main)!).Text == drafts[2].Subject,
+            "preview to follow the surviving draft");
+        if (screenshots is not null)
+        {
+            Directory.CreateDirectory(screenshots);
+            using var bitmap = new System.Drawing.Bitmap(main.Width, main.Height);
+            main.DrawToBitmap(bitmap, main.ClientRectangle);
+            bitmap.Save(Path.Combine(screenshots, "draft-discard-multiple.png"));
+        }
+        Console.WriteLine("PASS draft-discard-multiple: two selected drafts removed with one confirmation; unselected draft retained in list and reopened store.");
     }
 
     // Model a slow, unrelated archive reference check while the actual draft database is writable.

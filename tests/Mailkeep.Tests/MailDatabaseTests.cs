@@ -798,6 +798,34 @@ public sealed class MailDatabaseTests
     }
 
     [Fact]
+    public async Task BulkDraftDiscardIsAtomicAndToleratesAlreadyMissingIds()
+    {
+        using var temp = new TempDirectory();
+        var services = new MailkeepServices(temp.Path);
+        services.Database.Initialize();
+        services.Identities.Save([OutgoingIdentity()]);
+        var sender = new MailSendService(services.Identities, services.Database, services.Blobs, new FakeOutgoingTransport());
+        var first = sender.SaveDraft("sender", ["recipient@example.com"], "First", "Body");
+        var second = sender.SaveDraft("sender", ["recipient@example.com"], "Second", "Body");
+        var queued = sender.SaveDraft("sender", ["recipient@example.com"], "Queued", "Body");
+        await sender.QueueAsync(queued.Id);
+
+        Assert.Throws<InvalidOperationException>(() => sender.DiscardDrafts([first.Id, queued.Id, second.Id]));
+        Assert.NotNull(services.Database.GetOutgoing(first.Id));
+        Assert.NotNull(services.Database.GetOutgoing(second.Id));
+        Assert.Equal(OutgoingStates.Outbox, services.Database.GetOutgoing(queued.Id)?.Status);
+
+        Assert.Equal(2, sender.DiscardDrafts([first.Id, second.Id, first.Id]));
+        Assert.Null(services.Database.GetOutgoing(first.Id));
+        Assert.Null(services.Database.GetOutgoing(second.Id));
+        Assert.Equal(OutgoingStates.Outbox, services.Database.GetOutgoing(queued.Id)?.Status);
+
+        var remaining = sender.SaveDraft("sender", ["recipient@example.com"], "Remaining", "Body");
+        Assert.Equal(1, services.Database.CommitDraftDiscards([remaining.Id, "already-missing"]));
+        Assert.Null(services.Database.GetOutgoing(remaining.Id));
+    }
+
+    [Fact]
     public void AccountStoreRoundTripsThroughCurrentUserDpapi()
     {
         using var temp = new TempDirectory();

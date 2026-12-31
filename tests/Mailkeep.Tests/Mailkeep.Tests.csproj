@@ -18,6 +18,7 @@
     <Compile Include="../../src/Mailkeep.WinForms/RemoteImageConnection.cs" Link="RemoteImageConnection.cs" />
     <Compile Include="../../src/Mailkeep.WinForms/RemoteImageCache.cs" Link="RemoteImageCache.cs" />
     <Compile Include="../../src/Mailkeep.Cli/PasswordInput.cs" Link="PasswordInput.cs" />
+    <Compile Include="../../src/Mailkeep.Cli/DiscardCommand.cs" Link="DiscardCommand.cs" />
     <Compile Include="../Fixtures/ImapFixture.cs" Link="Fixtures/ImapFixture.cs" />
     <Compile Include="../Fixtures/ReceiveFixture.cs" Link="Fixtures/ReceiveFixture.cs" />
     <Compile Include="../Fixtures/PortableStorageFixture.cs" Link="Fixtures/PortableStorageFixture.cs" />

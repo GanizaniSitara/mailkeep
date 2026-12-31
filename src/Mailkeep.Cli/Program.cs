@@ -46,7 +46,7 @@ Global: --root PATH
   prepare --identity I --to X --subject S (--body B|--body-file PATH) [--html-file PATH] [--attach PATH]... [--execute]
                                   Save a draft; with --html-file it goes formatted, text derived if not given;
                                   --attach repeats, one file each, and a missing file fails before saving
-  discard DRAFT_ID [--execute]    Delete a draft that has not been queued
+  discard DRAFT_ID... [--execute] Delete one or more drafts that have not been queued
   queue DRAFT_ID [--execute]      Freeze a draft as exact MIME in Outbox
   send [MESSAGE_ID] [--execute]   Send only that Outbox message, or all due messages if no ID
   send-receive [--execute]        Send Outbox, then receive all accounts
@@ -426,7 +426,7 @@ try
         "recover-send" => await RecoverSendAsync(services, commandArgs),
         "prepare" => Prepare(services, commandArgs),
         "file-local" => await FileLocalAsync(services, commandArgs),
-        "discard" => Discard(services, commandArgs),
+        "discard" => Mailkeep.Cli.DiscardCommand.Run(services, commandArgs),
         "queue" => await QueueAsync(services, commandArgs),
         "send" => await SendAsync(services, commandArgs),
         "send-receive" => await SendReceiveAsync(services, commandArgs),
@@ -686,15 +686,6 @@ static object SenderResult(SendingIdentity identity) => new
     identity.IsReady,
     Auth = identity.OAuth is not null ? "oauth2" : identity.Password is not null ? "password" : "none"
 };
-
-static object Discard(MailkeepServices services, string[] args)
-{
-    if (args.Length < 2) throw new ArgumentException("discard requires a draft id.");
-    var draft = services.Database.GetOutgoing(args[1]) ?? throw new KeyNotFoundException("Draft not found.");
-    if (draft.Status != OutgoingStates.Draft) throw new InvalidOperationException("Only a draft can be discarded.");
-    if (!args.Contains("--execute", StringComparer.OrdinalIgnoreCase)) return new { ExecuteRequired = true, Draft = draft };
-    return new { Discarded = services.Send.DiscardDraft(draft.Id), draft.Id };
-}
 
 static async Task<object> FileLocalAsync(MailkeepServices services, string[] args)
 {
